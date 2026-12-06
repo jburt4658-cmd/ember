@@ -30,9 +30,11 @@ def say(*parts):
 
 
 def btctl(*args, timeout=10):
-    """Run one bluetoothctl command (it registers a pairing agent while it runs)."""
+    """Run one bluetoothctl command. Its pairing agent is NoInputNoOutput, so
+    pairing uses "Just Works" (controllers have no screen or keypad) instead
+    of waiting forever for someone to type "yes" to a passkey question."""
     try:
-        res = subprocess.run(["bluetoothctl", "--timeout", str(timeout), *args],
+        res = subprocess.run(["bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", str(timeout), *args],
                              capture_output=True, text=True, timeout=timeout + 10)
         return ANSI.sub("", res.stdout + res.stderr)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -203,10 +205,26 @@ def cmd_pair(seconds):
     mac, d = best
     name = d["name"] or "Xbox Wireless Controller"
     say("STATUS pairing Pairing", name)
+    btctl("trust", mac, timeout=5)            # trusting first helps Xbox controllers
     if info(mac).get("paired") != "yes":
-        out = btctl("pair", mac, timeout=30)
-        if "Pairing successful" not in out and "AlreadyExists" not in out and info(mac).get("paired") != "yes":
-            say("ERROR", "Pairing didn't finish: try again with the Xbox button flashing quickly")
+        out = ""
+        for attempt in range(2):
+            out = btctl("pair", mac, timeout=25)
+            if "Pairing successful" in out or "AlreadyExists" in out or info(mac).get("paired") == "yes":
+                break
+            # A stale half-pairing is a common snag: forget the device, find it again, retry once.
+            if attempt == 0:
+                say("STATUS pairing Pairing (second try)")
+                btctl("remove", mac, timeout=5)
+                rescan = scan_for_controller(10)
+                if not rescan:
+                    break
+                mac = rescan[0]
+                btctl("trust", mac, timeout=5)
+        if info(mac).get("paired") != "yes":
+            err = re.search(r"Failed to pair:\s*(\S+)", out)
+            detail = f" ({err.group(1).split('.')[-1]})" if err else ""
+            say("ERROR", f"Pairing didn't finish{detail}: hold the pair button until the Xbox button flashes quickly, then try again")
             return 1
     btctl("trust", mac, timeout=5)
     say("STATUS connecting Connecting")
