@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EMBER Bluetooth controller helper (BlueZ), for the launcher.
+"""EMBER Bluetooth controller helper, built on bluetoothctl (BlueZ's own tool).
 
     ember-bt status        JSON: adapter present/powered, paired controllers
     ember-bt pair [SECS]   find the Xbox Wireless Controller with the strongest
@@ -10,90 +10,51 @@
 
 Once trusted, a controller reconnects by itself whenever it's turned on.
 """
+import glob
 import json
 import os
+import queue
+import re
 import subprocess
+import threading
 import sys
 import time
 
-BLUEZ = "org.bluez"
-WANTED = ("xbox wireless controller", "xbox controller")
+WANTED = ("xbox wireless controller", "xbox controller", "xbox elite", "xbox adaptive")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x01|\x02|\r")
+MAC = r"([0-9A-F]{2}(?::[0-9A-F]{2}){5})"
 
 
 def say(*parts):
     print(" ".join(str(p) for p in parts), flush=True)
 
 
-def busctl(*args, timeout=15):
-    # busctl call SERVICE OBJECT INTERFACE METHOD: the service name comes first.
-    # --auto-start=no: if bluetoothd isn't running, fail at once instead of
-    # waiting ~25 s for D-Bus to try starting it (wait_for_adapter starts it).
-    res = subprocess.run(["busctl", "--json=short", "--auto-start=no", "--timeout=5", *args],
-                         capture_output=True, text=True, timeout=timeout)
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or "busctl failed")
-    return json.loads(res.stdout) if res.stdout.strip() else None
-
-
-def unwrap(v):
-    return v.get("data") if isinstance(v, dict) and "data" in v else v
-
-
-def objects():
+def btctl(*args, timeout=10):
+    """Run one bluetoothctl command (it registers a pairing agent while it runs)."""
     try:
-        data = busctl("call", BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
-    except Exception:
-        return {}
-    return {path: {iface: {k: unwrap(v) for k, v in props.items()} for iface, props in ifaces.items()}
-            for path, ifaces in data["data"][0].items()}
+        res = subprocess.run(["bluetoothctl", "--timeout", str(timeout), *args],
+                             capture_output=True, text=True, timeout=timeout + 10)
+        return ANSI.sub("", res.stdout + res.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"error: {e}"
 
 
-def adapter(objs):
-    for path, ifaces in objs.items():
-        if "org.bluez.Adapter1" in ifaces:
-            return path, ifaces["org.bluez.Adapter1"]
-    return None, None
+def adapters():
+    return re.findall(r"Controller " + MAC, btctl("list", timeout=3), re.I)
 
 
-def is_controller(dev):
-    name = (dev.get("Name") or dev.get("Alias") or "").lower()
-    return any(w in name for w in WANTED)
+def info(mac):
+    out = btctl("info", mac, timeout=3)
+    d = {"mac": mac}
+    for key in ("Name", "Alias", "Paired", "Trusted", "Connected", "RSSI"):
+        m = re.search(rf"^\s*{key}:\s*(.+)$", out, re.M)
+        if m:
+            d[key.lower()] = m.group(1).strip()
+    return d
 
 
-def controllers(objs):
-    out = []
-    for path, ifaces in objs.items():
-        d = ifaces.get("org.bluez.Device1")
-        if d and is_controller(d):
-            out.append({"path": path, "mac": d.get("Address"), "name": d.get("Name") or d.get("Alias"),
-                        "paired": bool(d.get("Paired")), "connected": bool(d.get("Connected")),
-                        "rssi": d.get("RSSI")})
-    return out
-
-
-def power_on(apath):
-    try:
-        busctl("set-property", BLUEZ, apath, "org.bluez.Adapter1", "Powered", "b", "true")
-    except Exception:
-        pass
-
-
-def bluetoothctl(*args, timeout=30):
-    """bluetoothctl registers a pairing agent for the duration of the command."""
-    res = subprocess.run(["bluetoothctl", "--timeout", str(timeout), *args],
-                         capture_output=True, text=True, timeout=timeout + 10)
-    return res.returncode, res.stdout + res.stderr
-
-
-def cmd_status():
-    objs = objects()
-    apath, a = adapter(objs)
-    out({"adapter": bool(apath), "powered": bool(a and a.get("Powered")),
-         "controllers": [c for c in controllers(objs) if c["paired"]]})
-
-
-def out(obj):
-    print(json.dumps(obj), flush=True)
+def is_controller(name):
+    return any(w in (name or "").lower() for w in WANTED)
 
 
 def read(path):
@@ -105,7 +66,6 @@ def read(path):
 
 
 def unblock():
-    import glob
     for r in glob.glob("/sys/class/rfkill/rfkill*"):
         if read(f"{r}/type") == "bluetooth" and read(f"{r}/soft") == "1":
             try:
@@ -115,117 +75,160 @@ def unblock():
                 pass
 
 
+def kernel_bt_lines(n=2):
+    try:
+        log = subprocess.run(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return []
+    return [l.strip()[:100] for l in log.splitlines() if l.strip().lower().startswith("bluetooth")][-n:]
+
+
 def why_no_adapter():
-    """A plain-language reason for 'no adapter'."""
-    import glob
     hci = [os.path.basename(h) for h in glob.glob("/sys/class/bluetooth/hci*")]
     service = subprocess.run(["systemctl", "is-active", "bluetooth"], capture_output=True, text=True).stdout.strip()
     hard = any(read(f"{r}/type") == "bluetooth" and read(f"{r}/hard") == "1" for r in glob.glob("/sys/class/rfkill/rfkill*"))
-    fw = ""
-    try:
-        log = subprocess.run(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=10).stdout
-        bad = [l for l in log.splitlines() if "bluetooth" in l.lower() and ("fail" in l.lower() or "error" in l.lower())]
-        fw = bad[-1][:90] if bad else ""
-    except Exception:
-        pass
     if hard:
-        return "Bluetooth is switched off by a hardware switch or key"
-    if not hci:
-        return "No Bluetooth hardware was detected" + (f" ({fw})" if fw else "")
-    if service != "active":
-        return f"The Bluetooth service isn't running ({service or 'unknown'})"
-    return "The Bluetooth adapter didn't respond" + (f" ({fw})" if fw else "")
+        reason = "Bluetooth is switched off by a hardware switch or key"
+    elif not hci:
+        reason = "No Bluetooth hardware was detected"
+    elif service != "active":
+        reason = f"The Bluetooth service isn't running ({service or 'unknown'})"
+    else:
+        reason = f"The Bluetooth adapter ({', '.join(hci)}) didn't respond"
+    log = kernel_bt_lines()
+    return reason + (". Kernel: " + " | ".join(log) if log else "")
 
 
 def wait_for_adapter(seconds=20):
-    """Bluetooth chips (Intel especially) load firmware at boot and can show
-    up a while after the dashboard does: wait, and nudge things along."""
-    started = False
+    """Bluetooth chips (Intel especially) load firmware at boot and can show up
+    a while after the dashboard: wait, and nudge things along."""
+    nudged = False
     end = time.time() + seconds
     while time.time() < end:
         unblock()
-        apath, a = adapter(objects())
-        if apath:
-            return apath, a
-        if not started:
-            subprocess.run(["systemctl", "start", "bluetooth"], capture_output=True)
+        found = adapters()
+        if found:
+            return found[0]
+        if not nudged:
             subprocess.run(["modprobe", "btusb"], capture_output=True)
-            started = True
+            subprocess.run(["systemctl", "restart", "bluetooth"], capture_output=True)
+            nudged = True
         time.sleep(1)
-    return None, None
+    return None
+
+
+def cmd_status():
+    found = adapters()
+    shown = ANSI.sub("", btctl("show", timeout=3)) if found else ""
+    paired = []
+    for mac in re.findall(r"Device " + MAC, btctl("devices", "Paired", timeout=3), re.I):
+        d = info(mac)
+        if is_controller(d.get("name") or d.get("alias")):
+            paired.append({"mac": mac, "name": d.get("name") or d.get("alias"),
+                           "connected": d.get("connected") == "yes"})
+    print(json.dumps({"adapter": bool(found), "powered": "Powered: yes" in shown, "controllers": paired}), flush=True)
+
+
+def scan_for_controller(seconds):
+    """Watch bluetoothctl's own scan output: names and signal strengths
+    (RSSI) of everything nearby. Returns the strongest controller seen."""
+    seen = {}              # mac -> {"name":..., "rssi":...}
+    best, first = None, None
+    proc = subprocess.Popen(["bluetoothctl", "--timeout", str(seconds + 2), "scan", "on"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    # A reader thread: select() + readline() misses lines Python has already
+    # buffered, so the stronger controller could go unseen.
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(l) for l in proc.stdout], daemon=True).start()
+    end = time.time() + seconds
+    try:
+        while time.time() < end:
+            try:
+                raw = lines.get(timeout=0.5)
+            except queue.Empty:
+                raw = None
+            while raw is not None:
+                line = ANSI.sub("", raw)
+                m = re.search(r"Device " + MAC + r"(.*)$", line, re.I)
+                if m:
+                    mac, rest = m.group(1).upper(), m.group(2).strip()
+                    d = seen.setdefault(mac, {"name": "", "rssi": None})
+                    r = re.search(r"RSSI:.*?(-\d+)", rest)
+                    if r:
+                        d["rssi"] = int(r.group(1))
+                    n = re.match(r"(?:Name|Alias):\s*(.+)", rest)
+                    if n:
+                        d["name"] = n.group(1).strip()
+                    elif rest and not rest.startswith(("RSSI", "TxPower", "ManufacturerData", "UUIDs",
+                                                       "ServiceData", "Connected", "Paired", "Class", "Icon")):
+                        d["name"] = d["name"] or rest
+                try:
+                    raw = lines.get_nowait()       # handle everything that's arrived
+                except queue.Empty:
+                    raw = None
+            ctrls = [(mac, d) for mac, d in seen.items() if is_controller(d["name"])]
+            if ctrls:
+                for mac, d in ctrls:
+                    if d["rssi"] is None:
+                        m = re.search(r"(-\d+)", info(mac).get("rssi", ""))
+                        if m:
+                            d["rssi"] = int(m.group(1))
+                mac, d = max(ctrls, key=lambda c: -999 if c[1]["rssi"] is None else c[1]["rssi"])
+                if best is None or best[0] != mac:
+                    say("STATUS found", d["name"], f"({d['rssi']} dBm)" if d["rssi"] is not None else "")
+                best = (mac, d)
+                first = first or time.time()
+                # Give other controllers nearby a moment to show up, then take the strongest.
+                if time.time() - first > 2.5:
+                    break
+    finally:
+        proc.terminate()
+        btctl("scan", "off", timeout=2)
+    return best
 
 
 def cmd_pair(seconds):
     say("STATUS starting Getting Bluetooth ready")
-    apath, a = wait_for_adapter()
-    if not apath:
+    if not wait_for_adapter():
         say("ERROR", "No Bluetooth:", why_no_adapter())
         return 1
-    if not a.get("Powered"):
-        power_on(apath)
+    btctl("power", "on", timeout=3)
+    btctl("pairable", "on", timeout=3)
     say("STATUS searching Looking for controllers")
-    # Discovery runs in the background (with an agent) while we watch signal strengths.
-    scan = subprocess.Popen(["bluetoothctl", "--timeout", str(seconds + 5), "scan", "on"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    best, first_seen = None, None
-    end = time.time() + seconds
-    try:
-        while time.time() < end:
-            time.sleep(0.5)
-            found = [c for c in controllers(objects()) if c["rssi"] is not None and not c["connected"]]
-            if found:
-                top = max(found, key=lambda c: c["rssi"])
-                if best is None or top["mac"] != best["mac"]:
-                    say("STATUS found", top["name"], f"({top['rssi']} dBm)")
-                best = top
-                first_seen = first_seen or time.time()
-                # Give other controllers nearby a moment to show up, then take the strongest.
-                if time.time() - first_seen > 2.5:
-                    break
-    finally:
-        scan.terminate()
-        try:
-            busctl("call", BLUEZ, apath, "org.bluez.Adapter1", "StopDiscovery")
-        except Exception:
-            pass
+    best = scan_for_controller(seconds)
     if not best:
         say("ERROR", "No controller found. Hold the pair button until the Xbox button flashes quickly")
         return 1
-    mac = best["mac"]
-    say("STATUS pairing Pairing", best["name"])
-    if not best["paired"]:
-        rc, log = bluetoothctl("pair", mac, timeout=30)
-        if "Pairing successful" not in log and "AlreadyExists" not in log and "already" not in log.lower():
+    mac, d = best
+    name = d["name"] or "Xbox Wireless Controller"
+    say("STATUS pairing Pairing", name)
+    if info(mac).get("paired") != "yes":
+        out = btctl("pair", mac, timeout=30)
+        if "Pairing successful" not in out and "AlreadyExists" not in out and info(mac).get("paired") != "yes":
             say("ERROR", "Pairing didn't finish: try again with the Xbox button flashing quickly")
             return 1
-    bluetoothctl("trust", mac, timeout=5)
+    btctl("trust", mac, timeout=5)
     say("STATUS connecting Connecting")
     for _ in range(3):
-        rc, log = bluetoothctl("connect", mac, timeout=20)
-        if any(c["mac"] == mac and c["connected"] for c in controllers(objects())):
-            say("DONE", best["name"])
+        btctl("connect", mac, timeout=15)
+        if info(mac).get("connected") == "yes":
+            say("DONE", name)
             return 0
         time.sleep(1)
-    # Some controllers connect themselves a moment after pairing.
-    for _ in range(10):
+    for _ in range(10):        # some controllers connect themselves a moment after pairing
         time.sleep(1)
-        if any(c["mac"] == mac and c["connected"] for c in controllers(objects())):
-            say("DONE", best["name"])
+        if info(mac).get("connected") == "yes":
+            say("DONE", name)
             return 0
     say("ERROR", "Paired, but it didn't connect: press the Xbox button")
     return 1
 
 
 def cmd_forget(mac):
-    objs = objects()
-    apath, _ = adapter(objs)
-    for c in controllers(objs):
-        if c["mac"] == mac and apath:
-            busctl("call", BLUEZ, apath, "org.bluez.Adapter1", "RemoveDevice", "o", c["path"])
-            print("DONE", flush=True)
-            return 0
-    print("ERROR not paired", flush=True)
-    return 1
+    out = btctl("remove", mac, timeout=5)
+    print("DONE" if "removed" in out.lower() else "ERROR not paired", flush=True)
+    return 0
 
 
 def main():
@@ -234,7 +237,7 @@ def main():
         cmd_status()
     elif cmd == "pair":
         sys.exit(cmd_pair(int(sys.argv[2]) if len(sys.argv) > 2 else 60))
-    elif cmd == "forget" and len(sys.argv) > 2:
+    elif cmd == "forget" and len(sys.argv) > 2 and re.fullmatch(MAC, sys.argv[2], re.I):
         sys.exit(cmd_forget(sys.argv[2]))
     else:
         print("usage: ember-bt status | pair [SECS] | forget MAC")
