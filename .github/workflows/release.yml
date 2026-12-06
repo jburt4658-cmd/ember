@@ -79,8 +79,14 @@ jobs:
 
           Existing consoles update themselves from Settings > System update. The other files are that update.
           EOF
+          # Tag the branch as it is now. Tagging the (possibly older) commit this
+          # build started from fails with "Resource not accessible by
+          # integration" if a workflow file changed since: the workflow's token
+          # may not create refs that differ in .github/workflows/.
+          echo "" >> notes.md
+          echo "Built from commit $GITHUB_SHA." >> notes.md
           gh release create "v$VERSION-build$BUILD" \
-            --target "$GITHUB_SHA" \
+            --target "$GITHUB_REF_NAME" \
             --title "EMBER $VERSION (build $BUILD)" \
             --notes-file notes.md \
             --latest \
