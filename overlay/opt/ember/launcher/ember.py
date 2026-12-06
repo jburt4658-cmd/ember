@@ -874,7 +874,7 @@ class App(SystemMixin):
             now = time.monotonic()
             if now - self.last_poll > 2.0:
                 self.last_poll = now
-                if mounts_signature() != self.mount_sig:
+                if mounts_signature() != self.mount_sig and not self.setup:
                     self.rescan(announce=True)
             minute = time.strftime("%H:%M")
             if minute != last_minute:

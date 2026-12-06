@@ -6,6 +6,11 @@ PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in prereqs) prereqs; exit 0 ;; esac
 . /usr/share/initramfs-tools/hook-functions
+# Other hooks (e.g. plymouth) only *queue* modules; they're copied after all
+# hooks have run. Drop GPU drivers from that queue too.
+if [ -n "${__MODULES_TO_ADD:-}" ] && [ -f "$__MODULES_TO_ADD" ]; then
+  sed -i -E '/^(amdgpu|radeon|i915|xe|nouveau|nvidia.*)$/d; /gpu\/drm\/(amd|i915|radeon|nouveau|xe)\//d' "$__MODULES_TO_ADD"
+fi
 for d in amdgpu i915 radeon xe nvidia; do
   rm -rf "${DESTDIR}/usr/lib/firmware/$d" "${DESTDIR}/lib/firmware/$d"
 done

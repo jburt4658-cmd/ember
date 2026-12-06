@@ -159,7 +159,12 @@ log "Building system images"
 rm -rf "$ISODIR" && mkdir -p "$ISODIR/live" "$ISODIR/boot/grub"
 # Options first: everything after -e is a list of paths to leave out.
 SQ_OPTS=(-comp xz -Xbcj x86 -b 1M -noappend -wildcards)
-SQ_SKIP=(boot 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*')
+SQ_SKIP=(boot 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' 'usr/libexec/gcc' 'usr/share/i18n/locales' 'var/cache/apt/*'
+         'usr/lib/python3/dist-packages/numpy' 'usr/lib/python3/dist-packages/numpy-*'   # pygame works without it
+         'usr/lib/x86_64-linux-gnu/lapack' 'usr/lib/x86_64-linux-gnu/blas' 'usr/lib/x86_64-linux-gnu/libopenblas*'
+         'usr/share/fonts/opentype/inter/*Italic.otf' 'usr/share/fonts/opentype/inter/InterDisplay-*'
+         'usr/share/fonts/opentype/inter/Inter-Thin.otf' 'usr/share/fonts/opentype/inter/Inter-ExtraLight.otf'
+         'usr/share/fonts/opentype/inter/Inter-Light.otf')
 # Full system: everything. Shipped as the OTA update.
 echo full > "$CHROOT/etc/ember-edition"
 mksquashfs "$CHROOT" "$WORK/full.squashfs" "${SQ_OPTS[@]}" -e "${SQ_SKIP[@]}"
@@ -177,6 +182,15 @@ mksquashfs "$CHROOT" "$ISODIR/live/filesystem.squashfs" "${SQ_OPTS[@]}" -e "${SQ
      'usr/lib/x86_64-linux-gnu/libvpx*' 'usr/lib/x86_64-linux-gnu/libjxl*' 'usr/lib/x86_64-linux-gnu/libopencv*' \
      'usr/lib/firmware/amdgpu' 'usr/lib/firmware/i915' 'usr/lib/firmware/radeon' 'usr/lib/firmware/xe' \
      'usr/lib/firmware/nvidia' 'usr/lib/firmware/amdtee' 'usr/lib/firmware/qcom' \
+     'usr/lib/firmware/intel' 'usr/lib/firmware/ath11k' 'usr/lib/firmware/ath12k' 'usr/lib/firmware/cxgb4' \
+     'usr/lib/firmware/mellanox' 'usr/lib/firmware/netronome' 'usr/lib/firmware/liquidio' 'usr/lib/firmware/qed' \
+     'usr/lib/firmware/TAS*' 'usr/lib/firmware/cirrus' 'usr/lib/firmware/mediatek/mt8*' \
+     'usr/lib/x86_64-linux-gnu/libQt5*' 'usr/lib/x86_64-linux-gnu/qt5' \
+     'usr/lib/modules/*/kernel/drivers/media' 'usr/lib/modules/*/kernel/drivers/infiniband' \
+     'usr/lib/modules/*/kernel/drivers/comedi' 'usr/lib/modules/*/kernel/drivers/iio' 'usr/lib/modules/*/kernel/sound' \
+     'usr/lib/modules/*/kernel/drivers/gpu/drm/amd' 'usr/lib/modules/*/kernel/drivers/gpu/drm/nouveau' \
+     'usr/lib/modules/*/kernel/drivers/gpu/drm/radeon' 'usr/lib/modules/*/kernel/drivers/gpu/drm/xe' \
+     'usr/lib/modules/*/kernel/drivers/net/wireless/ath/ath11k' 'usr/lib/modules/*/kernel/drivers/net/wireless/ath/ath12k' \
      'usr/share/fonts/truetype/noto' 'usr/share/fonts/truetype/freefont' 'usr/share/fonts/truetype/droid'
 echo full > "$CHROOT/etc/ember-edition"
 cp "$CHROOT"/boot/vmlinuz-* "$ISODIR/live/vmlinuz"
