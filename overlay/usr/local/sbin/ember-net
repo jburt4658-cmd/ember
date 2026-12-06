@@ -20,6 +20,8 @@ def out(obj):
 
 
 def busctl(*args, timeout=15):
+    # Usage: busctl call SERVICE OBJECT INTERFACE METHOD ... (the service name
+    # comes first: leaving it out makes every call fail).
     res = subprocess.run(["busctl", "--json=short", *args], capture_output=True, text=True, timeout=timeout)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "busctl failed")
@@ -160,7 +162,7 @@ def scanning(spath):
 
 def ordered(spath):
     try:
-        return busctl("call", spath, f"{IWD}.Station", "GetOrderedNetworks")["data"][0]
+        return busctl("call", IWD, spath, f"{IWD}.Station", "GetOrderedNetworks")["data"][0]
     except Exception:
         return []
 
@@ -175,7 +177,7 @@ def cmd_scan():
     if not spath:
         return out({"error": "No Wi-Fi adapter found", "networks": []})
     try:
-        busctl("call", spath, f"{IWD}.Station", "Scan")
+        busctl("call", IWD, spath, f"{IWD}.Station", "Scan")
     except Exception:
         pass  # already scanning: wait for that one
     # Wait for the scan to actually start, then to finish. (Checking only
@@ -237,7 +239,7 @@ def cmd_connect(ssid):
     elif net.get("Type") != "open":
         return out({"ok": False, "error": "This network type (e.g. enterprise) isn't supported"})
     try:
-        busctl("call", path, f"{IWD}.Network", "Connect", timeout=40)
+        busctl("call", IWD, path, f"{IWD}.Network", "Connect", timeout=40)
     except Exception as e:
         msg = str(e)
         if "Failed" in msg or "InvalidFormat" in msg or "NotConfigured" in msg:
@@ -259,7 +261,7 @@ def cmd_forget(ssid):
         k = ifaces.get(f"{IWD}.KnownNetwork")
         if k and k.get("Name") == ssid:
             try:
-                busctl("call", path, f"{IWD}.KnownNetwork", "Forget")
+                busctl("call", IWD, path, f"{IWD}.KnownNetwork", "Forget")
             except Exception as e:
                 return out({"ok": False, "error": str(e)[:160]})
             return out({"ok": True})
