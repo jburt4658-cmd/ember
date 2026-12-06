@@ -148,7 +148,7 @@ ln -sf /run/systemd/resolve/stub-resolv.conf "$CHROOT/etc/resolv.conf"
 inchroot systemctl set-default multi-user.target
 # The splash isn't closed at the end of boot: the launcher closes it once the
 # dashboard is on screen (no black gap between them).
-for u in plymouth-quit.service plymouth-quit-wait.service; do
+for u in plymouth-quit.service plymouth-quit-wait.service getty@tty1.service; do
   inchroot systemctl mask "$u" >/dev/null 2>&1 || true
 done
 for u in apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer \

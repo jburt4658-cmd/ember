@@ -1,0 +1,16 @@
+[Unit]
+Description=EMBER display (X + dashboard)
+# Like a display manager: no console login, so nothing has to wait for the
+# boot splash to quit. The splash stays on screen until the dashboard has
+# drawn its first frame (the launcher closes it then).
+After=systemd-user-sessions.service ember-home.service plymouth-start.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+ExecStartPre=-/usr/bin/plymouth deactivate
+ExecStart=/usr/bin/xinit /usr/local/sbin/ember-x-session -- /usr/bin/Xorg :0 vt1 -keeptty -nolisten tcp -nocursor -background none -noreset
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

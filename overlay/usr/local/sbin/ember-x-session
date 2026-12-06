@@ -1,0 +1,6 @@
+#!/bin/sh
+# First client of the EMBER X server (runs as root): let the console user in,
+# then run the dashboard session as that user.
+xhost +si:localuser:ember >/dev/null 2>&1
+exec runuser -u ember -- env HOME=/home/ember USER=ember LOGNAME=ember SHELL=/bin/bash \
+  XDG_RUNTIME_DIR=/run/ember-session DISPLAY=:0 /usr/local/bin/ember-session
