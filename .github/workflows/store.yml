@@ -58,4 +58,21 @@ jobs:
           # catalog that points at files that aren't uploaded yet.
           gh release upload store out/store/*.ember out/store/*.png --clobber
           gh release upload store out/store/catalog.sig out/store/catalog.json --clobber
+          # Remove files the catalog no longer lists (deleted games, old versions).
+          python3 - <<'EOF' > keep.txt
+          import json
+          c = json.load(open("out/store/catalog.json"))
+          names = {"catalog.json", "catalog.sig"}
+          for g in c["games"]:
+              names.add(g["package"])
+              if g.get("cover"):
+                  names.add(g["cover"])
+          print("\n".join(sorted(names)))
+          EOF
+          gh release view store --json assets --jq '.assets[].name' | while read -r asset; do
+            if ! grep -qxF "$asset" keep.txt; then
+              echo "removing old store file: $asset"
+              gh release delete-asset store "$asset" --yes
+            fi
+          done
           echo "Store: https://github.com/${GITHUB_REPOSITORY}/releases/download/store/catalog.json"
