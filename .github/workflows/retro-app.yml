@@ -35,6 +35,9 @@ jobs:
     steps:
       - name: Install RetroArch and tools
         run: |
+          # The Snes9x core is in Debian's non-free section (its license
+          # forbids commercial use); the container only enables main.
+          sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             retroarch libretro-nestopia libretro-snes9x libretro-mgba libretro-core-info \
