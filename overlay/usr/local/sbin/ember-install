@@ -308,8 +308,12 @@ install_alongside() {  # add a 5 GB EMBER partition, keep everything else
 install_repair() {
   local sys
   sys=$(blkid -L EMBER-SYS) || fail "no EMBER installation found"
-  progress 3 "Preparing"
+  progress 3 "Checking the drive for errors"
   umount "$sys" 2>/dev/null || true
+  # Fix filesystem damage first (it can leave the partition read-only).
+  e2fsck -fy "$sys" >/dev/null 2>&1 || [ $? -le 2 ] || fail "the EMBER partition has errors that can't be fixed"
+  data=$(blkid -L EMBER-DATA 2>/dev/null || true)
+  if [ -n "$data" ] && ! findmnt -rn -S "$data" >/dev/null; then e2fsck -fy "$data" >/dev/null 2>&1 || true; fi
   mkdir -p "$TMP/sys"
   mount "$sys" "$TMP/sys"
   rm -rf "$TMP/sys/images/a" "$TMP/sys/images/b"

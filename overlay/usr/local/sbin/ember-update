@@ -282,12 +282,28 @@ def cmd_apply():
         same = open(marker).read().strip() == m["_id"]
     except OSError:
         same = False
-    if not same:
-        shutil.rmtree(tdir, ignore_errors=True)
-        os.makedirs(pdir)
-        with open(marker, "w") as f:
-            f.write(m["_id"])
-    else:
+    try:
+        if not same:
+            errors = []
+            shutil.rmtree(tdir, onerror=lambda fn, path, exc: errors.append(f"{path}: {exc[1]}"))
+            if os.path.exists(tdir):
+                raise OSError("couldn't clear the old download (" + (errors[0] if errors else "unknown") + ")")
+            os.makedirs(pdir)
+            with open(marker, "w") as f:
+                f.write(m["_id"])
+        else:
+            os.makedirs(pdir, exist_ok=True)
+        probe = os.path.join(pdir, ".write-test")       # catch a read-only or full drive up front
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+    except OSError as e:
+        log("storage problem: " + traceback.format_exc())
+        import errno
+        why = {errno.EROFS: "the EMBER partition is read-only (the drive may have an error)",
+               errno.ENOSPC: "the EMBER partition is full"}.get(e.errno, str(e))
+        fail(f"can't write the update: {why}")
+    if same:
         for n in FILES + ("version",):                 # a half-assembled earlier attempt
             if os.path.exists(os.path.join(tdir, n)):
                 os.remove(os.path.join(tdir, n))
