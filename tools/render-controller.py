@@ -140,12 +140,13 @@ if os.environ.get("RENDER_DEVICE", "auto").lower() == "cpu" or not use_gpu():
 # Denoise when this Blender has a denoiser (blender.org builds do; Ubuntu's
 # doesn't): then far fewer samples are needed for clean frames.
 try:
-    scene.cycles.use_denoising = True
-    scene.cycles.denoiser = "OPENIMAGEDENOISE"
-    denoise = bpy.app.build_options.openimagedenoise if hasattr(bpy.app.build_options, "openimagedenoise") else True
-except (TypeError, AttributeError):
+    import _cycles
+    denoise = bool(getattr(_cycles, "with_openimagedenoise", False))
+except ImportError:
     denoise = False
-scene.cycles.use_denoising = bool(denoise)
+scene.cycles.use_denoising = denoise
+if denoise:
+    scene.cycles.denoiser = "OPENIMAGEDENOISE"
 scene.cycles.samples = int(os.environ.get("SAMPLES", "32" if denoise else "96"))
 scene.render.film_transparent = True
 scene.render.resolution_x, scene.render.resolution_y = W, H
