@@ -38,9 +38,7 @@ VERSION = _read_version()
 W, H = 1280, 720
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORE_DIRS = ["/usr/lib/x86_64-linux-gnu/libretro", "/usr/local/lib/libretro"]
 FONT_DIR = "/usr/share/fonts/opentype/inter"
-RA_CONFIG = os.path.join(HOME, ".config/retroarch/retroarch.cfg")
 LOCAL_DATA = os.path.join(HOME, ".local/share/ember")
 
 # ---------------------------------------------------------------- theme ----
@@ -102,12 +100,44 @@ def mounts_signature():
         return 0
 
 
+def retro_dir():
+    """Emulation is the separate Retro app from the Store (RetroArch + cores)."""
+    return os.path.join(HOME, "apps", "retro")
+
+
+def retro_installed():
+    return os.path.isfile(os.path.join(retro_dir(), "run.sh"))
+
+
 def find_core(name):
-    for d in CORE_DIRS:
-        p = os.path.join(d, name)
-        if os.path.exists(p):
-            return p
-    return None
+    p = os.path.join(retro_dir(), "cores", name)
+    return p if os.path.exists(p) else None
+
+
+def retro_command(extra_cfg):
+    """RetroArch from the Retro app, with paths pointing into the app."""
+    app = retro_dir()
+    cfg = os.path.join(HOME, ".config/retroarch/retroarch.cfg")
+    if not os.path.exists(cfg):
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        try:
+            with open(os.path.join(app, "retroarch.cfg")) as src, open(cfg, "w") as dst:
+                dst.write(src.read())
+        except OSError:
+            pass
+    paths = os.path.join(LOCAL_DATA, "retro-paths.cfg")
+    os.makedirs(LOCAL_DATA, exist_ok=True)
+    with open(paths, "w") as f:
+        f.write(f'libretro_directory = "{app}/cores"\n')
+        f.write(f'libretro_info_path = "{app}/info"\n')
+        f.write(f'assets_directory = "{app}/assets"\n')
+        f.write(f'joypad_autoconfig_dir = "{app}/autoconfig"\n')
+        f.write(f'system_directory = "{os.path.join(HOME, "bios")}"\n')
+        f.write(f'savefile_directory = "{os.path.join(HOME, "saves")}"\n')
+        f.write(f'savestate_directory = "{os.path.join(HOME, "saves", "states")}"\n')
+        for k, v in (extra_cfg or {}).items():
+            f.write(f'{k} = "{v}"\n')
+    return [os.path.join(app, "run.sh"), "--config", cfg, "--appendconfig", paths]
 
 
 def pretty_title(filename):
@@ -608,44 +638,68 @@ class App(SystemMixin, StoreMixin):
         else:
             items.append(Item((60, 112, 560, 315), "welcome"))
         tw, th = 285, 152
-        for i, s in enumerate(SYSTEMS):
+        for i, kind in enumerate(("storetile", "allgames", "retrotile", "settingstile")):
             x = 640 + (i % 2) * (tw + 10)
             y = 112 + (i // 2) * (th + 11)
-            items.append(Item((x, y, tw, th), "system", {"system": s[0]}))
+            items.append(Item((x, y, tw, th), kind))
         row_y, rw, rh = 490, 220, 168
-        items.append(Item((60, row_y, rw, rh), "allgames"))
-        items.append(Item((60 + rw + 15, row_y, rw, rh), "storetile"))
-        for i, g in enumerate(recent[1:4] if recent else []):
-            items.append(Item((60 + (i + 2) * (rw + 15), row_y, rw, rh), "game", {"game": g}))
+        row = recent[1:6] if recent else [g for g in self.games if g["system"] == "ember"][:5]
+        for i, g in enumerate(row):
+            items.append(Item((60 + i * (rw + 15), row_y, rw, rh), "game", {"game": g}))
         return items
 
     def library_games(self):
         if self.lib_filter is None:
             return self.games
+        if self.lib_filter == "retro":
+            return [g for g in self.games if g["system"] in SYS and g["system"] != "ember"]
         return [g for g in self.games if g["system"] == self.lib_filter]
+
+    def show_retro(self):
+        """The Retro tile: its games if the app is installed, else its store page."""
+        if retro_installed():
+            self.lib_filter = "retro"
+            self.build()
+            self.tab, self.tab_anim = 1, 0.0
+            self.focus[1] = self.n_chips if self.library_games() else 0
+            self.scroll = self.scroll_target = 0.0
+        else:
+            self.open_store_item("retro")
 
     def build_library(self):
         items = []
         x = 60
-        for key in [None] + [s[0] for s in SYSTEMS] + ["ember"]:
-            label = "All" if key is None else SYS[key][1]
-            n = len(self.games) if key is None else self.count(key)
+        keys = [None, "ember"]
+        if retro_installed() or any(g["system"] != "ember" for g in self.games):
+            keys += ["retro"] + [s[0] for s in SYSTEMS]
+        for key in keys:
+            label = {None: "All", "retro": "Retro"}.get(key) or SYS[key][1]
+            n = len(self.games) if key is None else len(self.library_games_for(key))
             w = self.fonts.get(20, "SemiBold").size(f"{label}  {n}")[0] + 44
             items.append(Item((x, 104, w, 44), "chip", {"filter": key, "label": label, "n": n}))
             x += w + 10
+        self.n_chips = len(items)
         cols, gw, gh, gap = 5, 220, 158, 15
         for i, g in enumerate(self.library_games()):
             r, c = divmod(i, cols)
             items.append(Item((60 + c * (gw + gap), 172 + r * (gh + gap), gw, gh), "game", {"game": g}))
         return items
 
+    def library_games_for(self, key):
+        saved, self.lib_filter = self.lib_filter, key
+        try:
+            return self.library_games()
+        finally:
+            self.lib_filter = saved
+
     def build_settings(self):
         upd_sub = "New version available!" if self.update_available else "Get the latest EMBER"
         entries = [
             ("network", "Network", "Wi-Fi and wired"),
             ("update", "System update", upd_sub),
-            ("ra", "RetroArch", "Video, audio, controls"),
-            ("help", "Adding games", "Folders and BIOS files"),
+            ("ra", "Retro settings", "RetroArch video, audio, controls") if retro_installed()
+            else ("ra", "Retro", "Get it in the Store"),
+            ("help", "Adding games", "Store, USB drives, BIOS files"),
             ("rescan", "Rescan games", "Find new games"),
             ("info", "System info", "Drives and version"),
             ("reboot", "Restart", "Restart the console"),
@@ -683,12 +737,27 @@ class App(SystemMixin, StoreMixin):
         elif k == "welcome":
             self.tab, self.tab_anim = 2, 0.0
             self.store_refresh()
-        elif k == "system":
-            self.lib_filter = it.data["system"]
-            self.build()
-            self.tab, self.tab_anim = 1, 0.0
-            self.focus[1] = 6 if self.library_games() else 1 + [s[0] for s in SYSTEMS].index(self.lib_filter)
+        elif k == "retrotile":
+            self.show_retro()
+        elif k == "settingstile":
+            self.tab, self.tab_anim = 3, 0.0
             self.scroll = self.scroll_target = 0.0
+        elif k == "retrotile":
+            self.draw_panel(s, r, (120, 60, 150), (52, 26, 70))
+            self.draw_system_glyph(s, "snes", r)
+            self.text(s, "Retro", (r.left + 22, r.top + 18), 34, TEXT, "ExtraBold")
+            if retro_installed():
+                n = len(self.library_games_for("retro"))
+                line = f"{n} game{'s' if n != 1 else ''}" if n else "Add games on a USB drive"
+            else:
+                line = "Get it in the Store"
+            self.text(s, line, (r.left + 22, r.bottom - 38), 18, (235, 228, 222), "SemiBold")
+        elif k == "settingstile":
+            self.draw_panel(s, r, PANEL_HI, PANEL)
+            self.draw_setting_glyph(s, "ra", (r.right - 70, r.top + 26))
+            self.text(s, "Settings", (r.left + 22, r.top + 18), 34, TEXT, "ExtraBold")
+            sub = "Update available" if self.update_available else "Network, updates, power"
+            self.text(s, sub, (r.left + 22, r.bottom - 38), 18, EMBER_HOT if self.update_available else TEXT_DIM, "SemiBold")
         elif k == "storetile":
             self.tab, self.tab_anim = 2, 0.0
             self.scroll = self.scroll_target = 0.0
@@ -699,7 +768,7 @@ class App(SystemMixin, StoreMixin):
             self.lib_filter = None
             self.build()
             self.tab, self.tab_anim = 1, 0.0
-            self.focus[1] = 6 if self.games else 0
+            self.focus[1] = self.n_chips if self.games else 0
             self.scroll = self.scroll_target = 0.0
         elif k == "chip":
             self.lib_filter = it.data["filter"]
@@ -709,7 +778,10 @@ class App(SystemMixin, StoreMixin):
         elif k == "setting":
             key = it.data["key"]
             if key == "ra":
-                self.run_external(["retroarch", "--config", RA_CONFIG, "--menu"])
+                if retro_installed():
+                    self.run_external(retro_command({}) + ["--menu"], title="Retro settings")
+                else:
+                    self.open_store_item("retro")
             elif key == "help":
                 self.show_help()
             elif key == "rescan":
@@ -724,7 +796,7 @@ class App(SystemMixin, StoreMixin):
                 self.confirm_power(key)
 
     def back(self):
-        if self.tab == 1 and self.focus[1] >= 7:
+        if self.tab == 1 and self.focus[1] >= getattr(self, "n_chips", 0):
             self.focus[1] = 0
             self.ensure_visible()
         elif self.tab != 0:
@@ -748,15 +820,13 @@ class App(SystemMixin, StoreMixin):
         self.modal = {
             "title": "Adding games",
             "lines": [
-                "Put games on a USB drive (or a partition on this PC) in a folder called roms:",
+                "Games made for EMBER: get them free in the Store.",
                 "",
+                "Retro games (NES, SNES, GBA, PS1): install the Retro app from the Store, then",
+                "put your games on a USB drive (or a partition on this PC) in a roms folder:",
                 "    roms/nes     roms/snes     roms/gba     roms/psx",
-                "",
-                "PS1 games need a BIOS file (e.g. scph5501.bin) in a folder called bios",
-                "on the same drive. Plug the drive in and EMBER finds it automatically.",
-                "Saves are written to a saves folder on that drive.",
-                "",
-                "In a game: Start + Select quits back here.  Hold Select opens the game menu.",
+                "PS1 games also need a BIOS file (e.g. scph5501.bin) in a bios folder.",
+                "In a retro game: Start + Select quits back here.  Hold Select: game menu.",
             ],
             "options": [("OK", None)], "sel": 0, "wide": True,
         }
@@ -765,10 +835,17 @@ class App(SystemMixin, StoreMixin):
         drives = [r for r in mounted_roots() if r != HOME]
         lines = [f"EMBER OS {VERSION}  ·  {len(self.games)} games"]
         lines.append("")
-        lines.append("Emulators:")
-        for key, label, _s, _f, _e, core, _c in SYSTEMS:
-            ok = find_core(core) is not None
-            lines.append(f"    {label:<6}{core.replace('_libretro.so', ''):<16}{'ready' if ok else 'not installed'}")
+        if retro_installed():
+            try:
+                rv = json.load(open(os.path.join(retro_dir(), "manifest.json"))).get("version", "?")
+            except (OSError, ValueError):
+                rv = "?"
+            lines.append(f"Retro app {rv}:")
+            for key, label, _s, _f, _e, core, _c in SYSTEMS:
+                ok = find_core(core) is not None
+                lines.append(f"    {label:<6}{core.replace('_libretro.so', ''):<16}{'ready' if ok else 'not included'}")
+        else:
+            lines.append("Retro app: not installed (get it in the Store)")
         lines.append("")
         lines.append("Drives: " + (", ".join(os.path.basename(d) for d in drives) if drives else "none found"))
         self.modal = {"title": "System info", "lines": lines, "options": [("OK", None)], "sel": 0, "wide": True}
@@ -819,7 +896,7 @@ class App(SystemMixin, StoreMixin):
             if not core or not rom.startswith(os.path.realpath(d) + os.sep):
                 self.show_toast("Can't start this game: emulator or game file missing")
                 return
-            cmd = ["retroarch", "--config", RA_CONFIG, "-f", "-L", core, rom]
+            cmd = retro_command({}) + ["-f", "-L", core, rom]
         self.recents.played(game)
         self.build()
         self.focus[0] = 0
@@ -829,6 +906,13 @@ class App(SystemMixin, StoreMixin):
         key = game["system"]
         if key == "ember":
             self.launch_original(game)
+            return
+        if not retro_installed():
+            self.modal = {"title": "Get the Retro app",
+                          "lines": [f"{SYS[key][1]} games play in the Retro app (RetroArch).",
+                                    "It's free in the Store."],
+                          "options": [("Open in the Store", lambda: self.open_store_item("retro")), ("Cancel", None)],
+                          "sel": 0}
             return
         core = find_core(SYS[key][5])
         if not core:
@@ -841,22 +925,17 @@ class App(SystemMixin, StoreMixin):
         self.sync_bios(game)
         root = game["root"]
         save_base = os.path.join(root, "saves") if (root != HOME and writable(root)) else os.path.join(HOME, "saves")
-        append = os.path.join(LOCAL_DATA, "launch.cfg")
-        os.makedirs(LOCAL_DATA, exist_ok=True)
-        with open(append, "w") as f:
-            f.write(f'savefile_directory = "{os.path.join(save_base, key)}"\n')
-            f.write(f'savestate_directory = "{os.path.join(save_base, key, "states")}"\n')
-            f.write(f'system_directory = "{os.path.join(HOME, "bios")}"\n')
         for d in (os.path.join(save_base, key, "states"),):
             try:
                 os.makedirs(d, exist_ok=True)
             except OSError:
                 pass
+        cmd = retro_command({"savefile_directory": os.path.join(save_base, key),
+                             "savestate_directory": os.path.join(save_base, key, "states")})
         self.recents.played(game)
         self.build()
         self.focus[0] = 0
-        self.run_external(["retroarch", "--config", RA_CONFIG, "--appendconfig", append,
-                           "-f", "-L", core, game["path"]], title=game["title"])
+        self.run_external(cmd + ["-f", "-L", core, game["path"]], title=game["title"])
 
     def bios_files(self, game):
         out = []
@@ -1038,7 +1117,9 @@ class App(SystemMixin, StoreMixin):
         dx = int((1 - ease) * 40)
         items = self.items()
         if self.tab == 0:
-            self.text(page, "Recently played" if self.recent_games() else "Library", (60 + dx, 452), 20, TEXT_DIM, "SemiBold")
+            label = "Recently played" if self.recent_games() else ("Your games" if any(g["system"] == "ember" for g in self.games) else "")
+            if label:
+                self.text(page, label, (60 + dx, 452), 20, TEXT_DIM, "SemiBold")
         if self.tab == 2:
             self.draw_store_header(page, dx)
         if self.tab == 1 and not self.library_games():
@@ -1147,18 +1228,34 @@ class App(SystemMixin, StoreMixin):
             self.text(s, line, (r.left + 22, r.bottom - 38), 18, (235, 228, 222), "SemiBold")
         elif k == "storegame":
             self.draw_store_item(s, it, r)
+        elif k == "retrotile":
+            self.draw_panel(s, r, (120, 60, 150), (52, 26, 70))
+            self.draw_system_glyph(s, "snes", r)
+            self.text(s, "Retro", (r.left + 22, r.top + 18), 34, TEXT, "ExtraBold")
+            if retro_installed():
+                n = len(self.library_games_for("retro"))
+                line = f"{n} game{'s' if n != 1 else ''}" if n else "Add games on a USB drive"
+            else:
+                line = "Get it in the Store"
+            self.text(s, line, (r.left + 22, r.bottom - 38), 18, (235, 228, 222), "SemiBold")
+        elif k == "settingstile":
+            self.draw_panel(s, r, PANEL_HI, PANEL)
+            self.draw_setting_glyph(s, "ra", (r.right - 70, r.top + 26))
+            self.text(s, "Settings", (r.left + 22, r.top + 18), 34, TEXT, "ExtraBold")
+            sub = "Update available" if self.update_available else "Network, updates, power"
+            self.text(s, sub, (r.left + 22, r.bottom - 38), 18, EMBER_HOT if self.update_available else TEXT_DIM, "SemiBold")
         elif k == "storetile":
             self.draw_panel(s, r, (92, 44, 26), (44, 26, 22))
             bx, by = r.left + 24, r.top + 26
             pygame.draw.rect(s, EMBER, (bx, by + 8, 40, 30), border_radius=5)
             pygame.draw.arc(s, EMBER_HOT, (bx + 10, by - 4, 20, 22), 0, 3.14, 3)
-            self.text(s, "Store", (r.left + 22, r.bottom - 66), 24, TEXT, "Bold")
-            self.text(s, "Free games for EMBER", (r.left + 22, r.bottom - 36), 17, TEXT_DIM, "Medium")
+            self.text(s, "Store", (r.left + 22, r.bottom - 78), 30, TEXT, "ExtraBold")
+            self.text(s, "Games and apps", (r.left + 22, r.bottom - 34), 17, (235, 210, 190), "SemiBold")
         elif k == "allgames":
             self.draw_panel(s, r, PANEL_HI, PANEL)
             self.draw_grid_glyph(s, (r.left + 24, r.top + 24))
-            self.text(s, "All games", (r.left + 22, r.bottom - 66), 24, TEXT, "Bold")
-            self.text(s, f"{len(self.games)} in library", (r.left + 22, r.bottom - 36), 17, TEXT_DIM, "Medium")
+            self.text(s, "Library", (r.left + 22, r.bottom - 78), 30, TEXT, "ExtraBold")
+            self.text(s, f"{len(self.games)} game{'s' if len(self.games) != 1 else ''}", (r.left + 22, r.bottom - 34), 17, TEXT_DIM, "SemiBold")
         elif k == "setting":
             key = it.data["key"]
             danger = key in ("poweroff", "reboot")

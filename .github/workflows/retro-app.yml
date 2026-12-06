@@ -1,0 +1,92 @@
+name: Build Retro app
+
+# Builds the "Retro" app for the EMBER Store: RetroArch + emulator cores
+# (including the PCSX ReARMed PS1 core, compiled here) bundled as one
+# self-contained package. Uploads it to the "store" release, records it in
+# store/apps/retro.json, then republishes the store catalog.
+#
+# Run from the Actions tab: "Build Retro app" -> Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Retro app version (raise it to offer consoles an update)"
+        required: true
+        default: "1.0"
+      with_ps1:
+        description: "Include the PS1 emulator (compiles PCSX ReARMed, ~3 min)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: store
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 45
+    steps:
+      - name: Install RetroArch and tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            retroarch libretro-nestopia libretro-snes9x libretro-mgba libretro-core-info \
+            ca-certificates git python3 openssl gh build-essential pkg-config zlib1g-dev file
+
+      - uses: actions/checkout@v4
+
+      - name: Compile the PS1 core (PCSX ReARMed)
+        if: ${{ inputs.with_ps1 }}
+        run: |
+          git clone --depth 1 https://github.com/libretro/pcsx_rearmed /tmp/pcsx
+          make -C /tmp/pcsx -f Makefile.libretro -j"$(nproc)"
+          ls -la /tmp/pcsx/pcsx_rearmed_libretro.so
+
+      - name: Bundle the app
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          extra=""
+          [ -f /tmp/pcsx/pcsx_rearmed_libretro.so ] && extra=/tmp/pcsx/pcsx_rearmed_libretro.so
+          bash tools/build-retro-app.sh out "$VERSION" $extra
+          python3 - <<'EOF'
+          import importlib.util, json, os, hashlib
+          spec = importlib.util.spec_from_file_location("bs", "tools/build-store.py")
+          bs = importlib.util.module_from_spec(spec); spec.loader.exec_module(bs)
+          m = json.load(open("out/retro/manifest.json"))
+          pkg = f"retro-{m['version']}.ember"
+          bs.package("out/retro", f"out/{pkg}")
+          import shutil; shutil.copy("out/retro/cover.png", f"out/retro-{m['version']}.png")
+          m.update(package=pkg, size=os.path.getsize(f"out/{pkg}"), sha256=bs.sha256(f"out/{pkg}"),
+                   cover=f"retro-{m['version']}.png")
+          os.makedirs("store/apps", exist_ok=True)
+          json.dump(m, open("store/apps/retro.json", "w"), indent=1)
+          print(f"{pkg}: {m['size'] // 1048576} MB")
+          EOF
+
+      - name: Upload to the store and update the catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if ! gh release view store >/dev/null 2>&1; then
+            gh release create store --prerelease --latest=false --title "EMBER Store" \
+              --notes "Games and apps for the EMBER Store. Consoles download these automatically."
+          fi
+          gh release upload store "out/retro-$VERSION.ember" "out/retro-$VERSION.png" --clobber
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add store/apps/retro.json
+          git commit -m "Retro app $VERSION" || echo "no change"
+          git push
+          # Pushes made with this token don't start other workflows, so ask for
+          # the store catalog to be rebuilt explicitly.
+          gh workflow run store.yml --ref "$GITHUB_REF_NAME"

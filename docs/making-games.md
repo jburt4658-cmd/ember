@@ -81,6 +81,16 @@ Copy the game folder into a `games/` folder on a USB stick
 **Library > Originals**. These sideloaded games aren't checked or signed, so
 only copy games you trust.
 
+## The Retro app
+
+Emulation isn't built into EMBER: it's the **Retro** app in the Store
+(RetroArch, its NES/SNES/GBA/PS1 cores, controller profiles and settings,
+bundled with the libraries they need). It's built by the **Build Retro app**
+workflow (Actions tab), which packages it in a Debian 13 container, compiles
+the PS1 core, uploads it to the store release and refreshes the catalog. Run it
+again with a higher version to ship an update. The sources are in
+`store/app-src/retro` and `tools/build-retro-app.sh`.
+
 ## Publishing to the Store
 
 1. Put the folder in `store/games/` in this repository (with a `cover.png`).

@@ -26,6 +26,7 @@ CONF = "/etc/ember/update.conf"
 PUBKEY = "/etc/ember/update.pub"
 HOME = os.path.expanduser("~")
 GAMES = os.path.join(HOME, "games")
+APPS = os.path.join(HOME, "apps")
 CACHE = os.path.join(HOME, ".cache/ember")
 UA = "EMBER-OS-store"
 MAX_PACKAGE = 2 * 1024 ** 3
@@ -36,7 +37,7 @@ def out(obj):
 
 
 def progress(pct, msg):
-    print(f"PROGRESS {int(pct)} {msg}", flush=True)
+    print(f"PROGRESS {'-' if pct is None else int(pct)} {msg}", flush=True)
 
 
 def fail(msg):
@@ -95,11 +96,51 @@ def get_catalog():
     return base, games
 
 
-def installed_version(gid):
+def install_dir(g):
+    return APPS if g.get("kind") == "app" else GAMES
+
+
+def installed_version(g):
     try:
-        return json.load(open(os.path.join(GAMES, gid, "manifest.json"))).get("version")
+        return json.load(open(os.path.join(install_dir(g), g["id"], "manifest.json"))).get("version")
     except (OSError, ValueError):
         return None
+
+
+def download(url, path, size, on_bytes):
+    """Resumable download with retries: a dropped connection (which Python
+    often reports as a short read, not an error) carries on where it stopped."""
+    problem = None
+    for attempt in range(12):
+        if problem:
+            wait = min(30, 2 ** (attempt - 1))
+            progress(None, f"Connection problem, retrying in {wait}s")
+            time.sleep(wait)
+            problem = None
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        if have >= size:
+            return
+        try:
+            headers = {"User-Agent": UA}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+                if have and r.status != 206:
+                    have = 0
+                with open(path, "ab" if have else "wb") as f:
+                    while have < size:
+                        chunk = r.read(min(1 << 18, size - have))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        have += len(chunk)
+                        on_bytes(have)
+        except Exception as e:
+            problem = f"{type(e).__name__}: {e}"
+            continue
+        if have < size:
+            problem = "connection ended early"
+    raise RuntimeError(f"download kept failing ({problem})")
 
 
 def cache_cover(base, g):
@@ -127,7 +168,7 @@ def cmd_catalog():
     except Exception as e:
         return out({"error": str(e)[:200], "games": []})
     for g in games:
-        g["installed"] = installed_version(g["id"])
+        g["installed"] = installed_version(g)
         g["cover_path"] = cache_cover(base, g)
     os.makedirs(CACHE, exist_ok=True)
     out({"games": games, "fetched": time.time()})
@@ -141,31 +182,40 @@ def cmd_install(gid):
         fail(str(e)[:200])
     g = next((x for x in games if x["id"] == gid), None)
     if not g:
-        fail("game not found in the store")
+        fail("not found in the store")
     if g["size"] > MAX_PACKAGE:
         fail("package is too big")
-    os.makedirs(GAMES, exist_ok=True)
-    if shutil.disk_usage(GAMES).free < g["size"] * 3:
-        fail("not enough space for this game")
-    tmpdir = tempfile.mkdtemp(prefix=f".{gid}-", dir=GAMES)
+    root = install_dir(g)
+    os.makedirs(root, exist_ok=True)
+    if shutil.disk_usage(root).free < g["size"] * 4:
+        fail("not enough space")
+    # Partial downloads are kept (per version) so a retry resumes.
+    os.makedirs(os.path.join(CACHE, "downloads"), exist_ok=True)
+    pkg = os.path.join(CACHE, "downloads", g["package"])
+    mb = max(1, g["size"] // 1048576)
+    last = [-1]
+
+    def shown(n):
+        pct = int(2 + n * 85 / max(1, g["size"]))
+        if pct != last[0]:
+            last[0] = pct
+            progress(pct, f"Downloading {n // 1048576} of {mb} MB")
+
     try:
-        pkg = os.path.join(tmpdir, "package.ember")
-        h, got = hashlib.sha256(), 0
-        with fetch(base + g["package"], timeout=60) as r, open(pkg, "wb") as f:
-            while True:
-                chunk = r.read(1 << 18)
-                if not chunk:
-                    break
-                got += len(chunk)
-                if got > g["size"]:
-                    fail("download is bigger than expected")
-                f.write(chunk)
-                h.update(chunk)
-                progress(2 + got * 85 / max(1, g["size"]), f"Downloading {got // 1048576 or 1} of {max(1, g['size'] // 1048576)} MB")
-        if got != g["size"] or h.hexdigest() != g["sha256"]:
-            fail("download is damaged (checksum mismatch)")
-        progress(90, "Installing")
-        dest = os.path.join(tmpdir, "game")
+        download(base + g["package"], pkg, g["size"], shown)
+    except Exception as e:
+        fail(str(e)[:200])
+    h = hashlib.sha256()
+    with open(pkg, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    if os.path.getsize(pkg) != g["size"] or h.hexdigest() != g["sha256"]:
+        os.remove(pkg)
+        fail("download is damaged (checksum mismatch): try again")
+    progress(90, "Installing")
+    tmpdir = tempfile.mkdtemp(prefix=f".{gid}-", dir=root)
+    try:
+        dest = os.path.join(tmpdir, "pkg")
         os.makedirs(dest)
         with zipfile.ZipFile(pkg) as z:
             for info in z.infolist():
@@ -183,7 +233,7 @@ def cmd_install(gid):
         man = json.load(open(os.path.join(dest, "manifest.json")))
         if man.get("id") != gid:
             fail("package doesn't match the store listing")
-        final = os.path.join(GAMES, gid)
+        final = os.path.join(root, gid)
         old = final + ".old"
         if os.path.exists(final):
             shutil.rmtree(old, ignore_errors=True)
@@ -192,18 +242,21 @@ def cmd_install(gid):
         shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+    os.remove(pkg)
     progress(100, "Installed")
     print("DONE", flush=True)
 
 
 def cmd_remove(gid):
     if not safe_name(gid):
-        fail("bad game id")
-    path = os.path.join(GAMES, gid)
-    if not os.path.isdir(path):
-        fail("not installed")
-    shutil.rmtree(path)
-    print("DONE", flush=True)
+        fail("bad id")
+    for root in (GAMES, APPS):
+        path = os.path.join(root, gid)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+            print("DONE", flush=True)
+            return
+    fail("not installed")
 
 
 def main():

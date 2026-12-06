@@ -92,6 +92,36 @@ def cover_drift(mod):
     return s
 
 
+def cover_retro(_mod=None):
+    s = pygame.Surface((CW, CH))
+    for y in range(CH):
+        t = y / CH
+        pygame.draw.line(s, (int(60 + 40 * t), int(30 + 10 * t), int(90 - 30 * t)), (0, y), (CW, y))
+    # sunset over a pixel-grid floor
+    pygame.draw.circle(s, (255, 150, 60), (CW // 2, 250), 70)
+    for k in range(6):
+        pygame.draw.rect(s, (60 + 8 * k, 30, 90 - 6 * k), (CW // 2 - 80, 205 + k * 9, 160, 4))
+    pygame.draw.rect(s, (40, 22, 60), (0, 250, CW, CH - 250))
+    for k in range(-20, 21):
+        pygame.draw.line(s, (150, 80, 170), (CW // 2 + k * 18, 250), (CW // 2 + k * 70, CH), 1)
+    for y in (250, 262, 278, 300, 330, 370):
+        pygame.draw.line(s, (150, 80, 170), (0, y), (CW, y), 1)
+    # a controller
+    cx, cy = CW // 2, 300
+    pygame.draw.rect(s, (235, 230, 225), (cx - 120, cy - 40, 240, 92), border_radius=46)
+    pygame.draw.rect(s, (60, 54, 58), (cx - 88, cy - 2, 44, 14))
+    pygame.draw.rect(s, (60, 54, 58), (cx - 73, cy - 17, 14, 44))
+    for bx, by, col in ((cx + 62, cy - 10, (226, 74, 58)), (cx + 88, cy + 8, (64, 120, 222))):
+        pygame.draw.circle(s, col, (bx, by), 13)
+    pygame.draw.rect(s, (150, 144, 140), (cx - 22, cy + 18, 18, 6), border_radius=3)
+    pygame.draw.rect(s, (150, 144, 140), (cx + 4, cy + 18, 18, 6), border_radius=3)
+    title(s, "RETRO", 30, 72)
+    f = pygame.font.Font(FONT.replace("Black", "Bold"), 22)
+    sub = f.render("NES  ·  SNES  ·  GBA  ·  PS1", True, (240, 225, 235))
+    s.blit(sub, sub.get_rect(midtop=(CW // 2, 112)))
+    return s
+
+
 COVERS = {"ember-dash": cover_dash, "lantern-drift": cover_drift}
 
 
@@ -99,6 +129,10 @@ def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "store/games"
     pygame.init()
     pygame.display.set_mode((1, 1))
+    app_src = os.path.join(os.path.dirname(root.rstrip("/")), "app-src", "retro")
+    if os.path.isdir(app_src):
+        pygame.image.save(cover_retro(), os.path.join(app_src, "cover.png"))
+        print("wrote", os.path.join(app_src, "cover.png"))
     for gid, fn in COVERS.items():
         d = os.path.join(root, gid)
         sys.path.insert(0, "/opt/ember/sdk")

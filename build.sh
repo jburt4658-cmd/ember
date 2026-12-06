@@ -2,7 +2,6 @@
 # Build the EMBER OS live ISO (Debian 13 based) for x86-64 PCs.
 #
 #   sudo ./build.sh              build everything
-#   sudo ./build.sh --with-ps1   also compile the PCSX ReARMed PS1 core from source
 #
 # Needs: debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin mtools
 set -euo pipefail
@@ -14,8 +13,6 @@ ISODIR="$WORK/iso"
 OUT="$HERE/out"
 MIRROR="${MIRROR:-https://deb.debian.org/debian}"
 SUITE=trixie
-WITH_PS1=0
-[ "${1:-}" = "--with-ps1" ] && WITH_PS1=1
 # Versioning and OTA updates. Bump EMBER_BUILD for every release: consoles
 # install an update when its build number is higher than their own.
 EMBER_VERSION="${EMBER_VERSION:-1.1}"
@@ -73,9 +70,6 @@ path-exclude=/usr/share/locale/*
 path-include=/usr/share/locale/locale.alias
 path-exclude=/usr/share/fonts/truetype/noto/*
 path-include=/usr/share/fonts/truetype/noto/NotoSans-Black.ttf
-path-exclude=/usr/share/libretro/assets/wallpapers/*
-path-exclude=/usr/share/libretro/assets/xmb/*
-path-exclude=/usr/share/libretro/assets/branding/*
 EOF
 log "Installing packages"
 inchroot apt-get update
@@ -85,18 +79,10 @@ inchroot apt-get purge -y --auto-remove mesa-vulkan-drivers >/dev/null 2>&1 || t
 # Also strip those paths from packages installed before the exclude list existed.
 find "$CHROOT/usr/share/fonts/truetype/noto" -type f ! -name NotoSans-Black.ttf -delete 2>/dev/null || true
 find "$CHROOT/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
-rm -rf "$CHROOT"/usr/share/libretro/assets/{wallpapers,xmb,branding}
 
-# ------------------------------------------------------------ PS1 core ----
-if [ "$WITH_PS1" = 1 ]; then
-  log "Compiling PCSX ReARMed (PS1 core)"
-  mkdir -p "$WORK/src"
-  [ -d "$WORK/src/pcsx_rearmed" ] || git clone --depth 1 https://github.com/libretro/pcsx_rearmed "$WORK/src/pcsx_rearmed"
-  make -C "$WORK/src/pcsx_rearmed" -f Makefile.libretro -j"$(nproc)"
-fi
-if [ -f "$WORK/src/pcsx_rearmed/pcsx_rearmed_libretro.so" ]; then
-  install -Dm644 "$WORK/src/pcsx_rearmed/pcsx_rearmed_libretro.so" "$CHROOT/usr/local/lib/libretro/pcsx_rearmed_libretro.so"
-fi
+# RetroArch isn't part of the system any more (it's the Retro app). Remove it
+# from build chroots made before that change.
+inchroot apt-get purge -y --auto-remove 'retroarch*' 'libretro-*' >/dev/null 2>&1 || true
 
 # ------------------------------------------------------------- overlay ----
 log "Applying EMBER files"
@@ -120,7 +106,7 @@ fi
 inchroot passwd -d ember >/dev/null
 # Refresh the user's config from skel on every build.
 cp -a "$CHROOT/etc/skel/." "$CHROOT/home/ember/"
-inchroot mkdir -p /home/ember/roms/nes /home/ember/roms/snes /home/ember/roms/gba /home/ember/roms/psx /home/ember/bios /home/ember/saves
+inchroot mkdir -p /home/ember/roms/nes /home/ember/roms/snes /home/ember/roms/gba /home/ember/roms/psx /home/ember/bios /home/ember/saves /home/ember/games /home/ember/apps
 inchroot chown -R ember:ember /home/ember
 
 # Boot quietly and fast: no unneeded timers or waits.

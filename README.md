@@ -1,9 +1,11 @@
 # EMBER OS
 
 A lightweight retro game console OS for x86-64 PCs, built on Debian 13.
-It boots straight into a controller-driven tile dashboard. RetroArch runs
-retro games, and **original games** made for EMBER come from the built-in
-**Store** (see [docs/making-games.md](docs/making-games.md)).
+It boots straight into a controller-driven tile dashboard built around the
+**Store** and **original games** made for EMBER
+(see [docs/making-games.md](docs/making-games.md)). Emulation is an optional
+app: **Retro** (RetroArch + NES, SNES, GBA and PS1 emulators) installs from
+the Store.
 
 | System | Emulator core | Files |
 |---|---|---|
@@ -12,8 +14,10 @@ retro games, and **original games** made for EMBER come from the built-in
 | GBA  | mGBA          | `.gba .zip` |
 | PS1  | PCSX ReARMed* | `.cue .chd .pbp .m3u` |
 
-\* The PS1 core isn't packaged by Debian. It's compiled from source when you
-build with `--with-ps1`. Without it, the PS1 tile shows "Emulator missing".
+These come with the **Retro** app from the Store, built by the
+`Build Retro app` workflow (which also compiles the PS1 core\*).
+
+\* PCSX ReARMed isn't packaged by Debian, so the workflow compiles it.
 
 ## Put it on a USB stick (Windows)
 

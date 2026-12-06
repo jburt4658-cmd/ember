@@ -59,8 +59,25 @@ class StoreMixin:
             else:
                 st.update(state="ready", games=res.get("games", []), fetched=time.time(), error="")
             self.build()
+            want = getattr(self, "store_pending_open", None)
+            if want:
+                self.store_pending_open = None
+                g = next((x for x in st["games"] if x["id"] == want), None)
+                if g and not self.modal:
+                    self.open_store_game(g)
 
         self.run_task([STORE, "catalog"], on_done=done)
+
+    def open_store_item(self, item_id):
+        """Jump to an item's store page (e.g. the Retro app), loading the store if needed."""
+        self.tab, self.tab_anim = STORE_TAB, 0.0
+        self.scroll = self.scroll_target = 0.0
+        g = next((x for x in self.store["games"] if x["id"] == item_id), None)
+        if g:
+            self.open_store_game(g)
+        else:
+            self.store_pending_open = item_id
+            self.store_refresh(force=self.store["state"] != "loading")
 
     def store_status(self, g):
         if not g.get("installed"):
@@ -132,7 +149,8 @@ class StoreMixin:
         self.text(s, g.get("title", ""), (r.left + 18, r.bottom - 54), 22, TEXT, "Bold")
         self.text(s, g.get("genre", "") or g.get("author", ""), (r.left + 18, r.bottom - 26), 15, TEXT_DIM, "SemiBold")
         status = self.store_status(g)
-        label, col = {"get": ("FREE", EMBER), "update": ("UPDATE", EMBER_HOT), "installed": ("INSTALLED", PANEL_HI)}[status]
+        label, col = {"get": ("FREE APP" if g.get("kind") == "app" else "FREE", EMBER),
+                      "update": ("UPDATE", EMBER_HOT), "installed": ("INSTALLED", PANEL_HI)}[status]
         f = self.fonts.get(14, "Bold")
         bw = f.size(label)[0] + 22
         badge = pygame.Rect(r.right - bw - 16, r.bottom - 44, bw, 26)
@@ -147,9 +165,10 @@ class StoreMixin:
         status = self.store_status(m["g"])
         if status == "get":
             return [("Install", "install")]
+        play = "Open" if m["g"].get("kind") == "app" else "Play"
         if status == "update":
-            return [("Update", "install"), ("Play", "play"), ("Uninstall", "remove")]
-        return [("Play", "play"), ("Uninstall", "remove")]
+            return [("Update", "install"), (play, "play"), ("Uninstall", "remove")]
+        return [(play, "play"), ("Uninstall", "remove")]
 
     def store_action(self, a):
         m = self.modal
@@ -167,6 +186,10 @@ class StoreMixin:
             g = m["g"]
             if what == "install":
                 self.store_install(m)
+            elif what == "play" and g.get("kind") == "app":
+                self.modal = None
+                if g["id"] == "retro":
+                    self.show_retro()
             elif what == "play":
                 game = next((x for x in self.games if x["system"] == "ember" and x.get("id") == g["id"]), None)
                 self.modal = None
@@ -187,8 +210,9 @@ class StoreMixin:
         def on_line(line):
             if line.startswith("PROGRESS "):
                 parts = line.split(" ", 2)
-                m["pct"] = int(parts[1])
-                m["step"] = parts[2] if len(parts) > 2 else ""
+                if len(parts) > 1 and parts[1].isdigit():
+                    m["pct"] = int(parts[1])
+                m["step"] = parts[2] if len(parts) > 2 else m.get("step", "")
 
         def on_done(rc, lines):
             m["busy"] = False

@@ -3,6 +3,11 @@
 
     python3 tools/build-store.py [store/games] [out/store] [keys/update.key]
 
+Apps that are built elsewhere (like the Retro app, made by the retro-app
+workflow) are listed by a descriptor in store/apps/<id>.json: the app's
+manifest plus "package", "size", "sha256" and "cover" for files already
+uploaded to the store release.
+
 Each game folder needs a manifest.json (id, title, version, author, genre,
 description, runtime, entry) and should have a cover.png. Output, ready to
 upload as the assets of the "store" GitHub release:
@@ -81,8 +86,21 @@ def main():
         if os.path.isfile(cover):
             entry["cover"] = f"{gid}-{m['version']}.png"
             shutil.copy(cover, os.path.join(out, entry["cover"]))
+        entry["kind"] = m.get("kind", "game")
         games.append(entry)
         print(f"  {gid} {m['version']}: {entry['size'] // 1024} KB")
+    apps_dir = os.path.join(os.path.dirname(src.rstrip("/")), "apps")
+    for fn in sorted(os.listdir(apps_dir)) if os.path.isdir(apps_dir) else []:
+        if not fn.endswith(".json"):
+            continue
+        a = json.load(open(os.path.join(apps_dir, fn)))
+        ok = (safe(a.get("id", "")) and safe(a.get("package", "")) and len(a.get("sha256", "")) == 64
+              and isinstance(a.get("size"), int) and a.get("runtime") in RUNTIMES)
+        if not ok:
+            raise SystemExit(f"store/apps/{fn}: bad app descriptor")
+        a["kind"] = "app"
+        games.insert(0, a)
+        print(f"  {a['id']} {a['version']}: app, {a['size'] // 1048576} MB (prebuilt)")
     json.dump({"updated": int(time.time()), "games": games}, open(os.path.join(out, "catalog.json"), "w"), indent=1)
     if os.path.isfile(key):
         subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin",
