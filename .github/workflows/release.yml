@@ -1,0 +1,87 @@
+name: Build and publish EMBER release
+
+# Run from the Actions tab: "Build and publish EMBER release" -> Run workflow.
+# Builds the installer ISO and the OTA update, then publishes them as the
+# latest GitHub release, which is where consoles look for updates.
+#
+# Needs one repository secret: UPDATE_SIGNING_KEY = contents of keys/update.key
+# (the Ed25519 private key whose public half is in overlay/etc/ember/update.pub).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version shown to players (e.g. 1.2)"
+        required: true
+        default: "1.1"
+      build:
+        description: "Build number: must be higher than the last release's"
+        required: true
+        default: "2"
+      notes:
+        description: "What's new (shown on the console's update screen)"
+        required: true
+        default: "Bug fixes and improvements."
+      required:
+        description: "Required update (consoles must install it before playing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools dosfstools
+
+      - name: Add signing key
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the UPDATE_SIGNING_KEY repository secret first"; exit 1; fi
+          mkdir -p keys
+          printf '%s\n' "$KEY" > keys/update.key
+          chmod 600 keys/update.key
+          # The key must match the public key built into consoles.
+          diff <(openssl pkey -in keys/update.key -pubout) overlay/etc/ember/update.pub \
+            || { echo "::error::UPDATE_SIGNING_KEY doesn't match overlay/etc/ember/update.pub"; exit 1; }
+
+      - name: Build
+        env:
+          EMBER_VERSION: ${{ inputs.version }}
+          EMBER_BUILD: ${{ inputs.build }}
+          UPDATE_NOTES: ${{ inputs.notes }}
+          UPDATE_REQUIRED: ${{ inputs.required && '1' || '0' }}
+          UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/
+        run: sudo -E ./build.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          sudo rm -f keys/update.key
+          cat > notes.md <<EOF
+          $NOTES
+
+          **New install:** download \`ember-os.iso\`, flash it with Rufus (DD image mode) and boot from it.
+          It installs EMBER, then downloads the rest of the system from this release (needs internet).
+
+          Existing consoles update themselves from Settings > System update. The other files are that update.
+          EOF
+          gh release create "v$VERSION-build$BUILD" \
+            --target "$GITHUB_SHA" \
+            --title "EMBER $VERSION (build $BUILD)" \
+            --notes-file notes.md \
+            --latest \
+            out/update/manifest.json out/update/manifest.sig out/update/ember"$BUILD"-* out/ember-os.iso
