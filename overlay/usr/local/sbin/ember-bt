@@ -190,6 +190,79 @@ def scan_for_controller(seconds):
     return best
 
 
+LOG = "/run/ember-bt.log"
+
+
+class Session:
+    """One interactive bluetoothctl for the whole pairing, with a NoInputNoOutput
+    agent registered as the default throughout. (Separate bluetoothctl runs
+    each register an agent that vanishes when they exit, and controllers often
+    finish authenticating, or ask to authorise their input service, a moment
+    after the pair command.) Everything is logged to /run/ember-bt.log."""
+
+    def __init__(self):
+        self.log = open(LOG, "w")
+        self.lines = queue.Queue()
+        self.proc = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1)
+        threading.Thread(target=self._read, daemon=True).start()
+        self.send("agent NoInputNoOutput")
+        self.send("default-agent")
+
+    def _read(self):
+        for raw in self.proc.stdout:
+            line = ANSI.sub("", raw).strip()
+            if line:
+                self.log.write(line + "\n")
+                self.log.flush()
+                self.lines.put(line)
+
+    def send(self, cmd):
+        self.log.write(f">>> {cmd}\n")
+        self.log.flush()
+        self.proc.stdin.write(cmd + "\n")
+        self.proc.stdin.flush()
+
+    def wait_for(self, patterns, seconds):
+        """Wait for a line matching one of patterns; returns (index, line) or (None, None)."""
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                line = self.lines.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            for i, pat in enumerate(patterns):
+                if re.search(pat, line, re.I):
+                    return i, line
+            # Answer any question the controller or BlueZ asks, just in case.
+            if re.search(r"\(yes/no\)|Authorize service|Confirm passkey", line, re.I):
+                self.send("yes")
+        return None, None
+
+    def drain(self):
+        while True:
+            try:
+                self.lines.get_nowait()
+            except queue.Empty:
+                return
+
+    def close(self):
+        try:
+            self.send("quit")
+            self.proc.wait(timeout=3)
+        except Exception:
+            self.proc.kill()
+        self.log.close()
+
+
+def log_tail(n=2):
+    try:
+        lines = [l.strip() for l in open(LOG) if l.strip() and not l.startswith(">>>")]
+    except OSError:
+        return ""
+    return " | ".join(l[:70] for l in lines[-n:])
+
+
 def cmd_pair(seconds):
     say("STATUS starting Getting Bluetooth ready")
     if not wait_for_adapter():
@@ -204,43 +277,45 @@ def cmd_pair(seconds):
         return 1
     mac, d = best
     name = d["name"] or "Xbox Wireless Controller"
-    say("STATUS pairing Pairing", name)
-    btctl("trust", mac, timeout=5)            # trusting first helps Xbox controllers
-    if info(mac).get("paired") != "yes":
-        out = ""
+    sess = Session()
+    try:
         for attempt in range(2):
-            out = btctl("pair", mac, timeout=25)
-            if "Pairing successful" in out or "AlreadyExists" in out or info(mac).get("paired") == "yes":
-                break
-            # A stale half-pairing is a common snag: forget the device, find it again, retry once.
+            say("STATUS pairing Pairing" + (" (second try)" if attempt else ""), name)
+            sess.drain()
+            sess.send(f"trust {mac}")
+            sess.wait_for([r"trust succeeded", r"Changing .* trust"], 5)
+            if info(mac).get("paired") != "yes":
+                sess.drain()
+                sess.send(f"pair {mac}")
+                i, line = sess.wait_for([r"Pairing successful", r"Failed to pair", r"AlreadyExists",
+                                         r"Paired: yes"], 30)
+                if i == 1 or i is None:
+                    if attempt == 0:
+                        # Forget the half-pairing, find the controller again, retry.
+                        sess.send(f"remove {mac}")
+                        sess.wait_for([r"removed", r"not available"], 5)
+                        sess.send("scan on")
+                        sess.wait_for([re.escape(mac)], 12)
+                        sess.send("scan off")
+                        continue
+                    reason = line.split(":", 1)[-1].strip().split(".")[-1] if line else "no answer from the controller"
+                    say("ERROR", f"Pairing didn't finish ({reason}). Last messages: {log_tail()}")
+                    return 1
+            say("STATUS connecting Connecting")
+            sess.drain()
+            sess.send(f"connect {mac}")
+            i, line = sess.wait_for([r"Connection successful", r"Connected: yes", r"Failed to connect"], 20)
+            for _ in range(10):                # some controllers connect themselves a moment later
+                if info(mac).get("connected") == "yes":
+                    say("DONE", name)
+                    return 0
+                time.sleep(1)
             if attempt == 0:
-                say("STATUS pairing Pairing (second try)")
-                btctl("remove", mac, timeout=5)
-                rescan = scan_for_controller(10)
-                if not rescan:
-                    break
-                mac = rescan[0]
-                btctl("trust", mac, timeout=5)
-        if info(mac).get("paired") != "yes":
-            err = re.search(r"Failed to pair:\s*(\S+)", out)
-            detail = f" ({err.group(1).split('.')[-1]})" if err else ""
-            say("ERROR", f"Pairing didn't finish{detail}: hold the pair button until the Xbox button flashes quickly, then try again")
-            return 1
-    btctl("trust", mac, timeout=5)
-    say("STATUS connecting Connecting")
-    for _ in range(3):
-        btctl("connect", mac, timeout=15)
-        if info(mac).get("connected") == "yes":
-            say("DONE", name)
-            return 0
-        time.sleep(1)
-    for _ in range(10):        # some controllers connect themselves a moment after pairing
-        time.sleep(1)
-        if info(mac).get("connected") == "yes":
-            say("DONE", name)
-            return 0
-    say("ERROR", "Paired, but it didn't connect: press the Xbox button")
-    return 1
+                continue
+        say("ERROR", f"Paired, but it didn't connect: press the Xbox button. Last messages: {log_tail()}")
+        return 1
+    finally:
+        sess.close()
 
 
 def cmd_forget(mac):
