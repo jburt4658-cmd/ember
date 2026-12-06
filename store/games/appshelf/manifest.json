@@ -1,0 +1,11 @@
+{
+  "id": "app-shelf",
+  "title": "App Shelf",
+  "version": "1.0",
+  "author": "Community",
+  "genre": "Utility",
+  "players": "1",
+  "description": "Browse Ember-style app folders and copy a selected app package into a folder you choose.",
+  "runtime": "python",
+  "entry": "main.py"
+}
