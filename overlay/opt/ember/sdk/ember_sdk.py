@@ -17,6 +17,16 @@
 Everything else is plain pygame. The screen is always 1280x720 and is scaled
 to fit any TV or monitor. Start + Select (or Esc) quits back to the dashboard.
 
+Your own keyboard handling: don't call pygame.event.get() yourself (the SDK
+already took this frame's events); use game.events() instead:
+
+    for ev in game.events():
+        if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r:
+            restart()
+
+While the player types into a text box, set game.typing = True: keys then
+only arrive through game.events() (not as actions) and Esc doesn't quit.
+
 Actions: up down left right a b x y lb rb start select
 """
 import json
@@ -75,6 +85,8 @@ class Game:
         self._pressed = []
         self._axes = {}
         self._running = True
+        self._events = []
+        self.typing = False
         self._controllers = {}
         self._controller_ids = set()
         self._joysticks = {}
@@ -120,10 +132,13 @@ class Game:
 
     def _poll(self):
         self._pressed = []
-        for ev in pygame.event.get():
+        self._events = pygame.event.get()
+        for ev in self._events:
             t = ev.type
             if t == pygame.QUIT:
                 self._running = False
+            elif t in (pygame.KEYDOWN, pygame.KEYUP) and self.typing:
+                continue  # typing into a text box: keys aren't buttons
             elif t in (pygame.KEYDOWN, pygame.KEYUP):
                 if t == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
                     self._running = False
@@ -170,6 +185,11 @@ class Game:
     def pressed(self):
         """Actions pressed since the last frame."""
         return list(self._pressed)
+
+    def events(self):
+        """This frame's raw pygame events (keyboard, text, mouse...), for games
+        that handle keys of their own. Use this instead of pygame.event.get()."""
+        return list(self._events)
 
     def held(self, action):
         """True while the action's button is held down."""

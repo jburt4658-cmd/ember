@@ -68,6 +68,25 @@ game.save("best", 1234)                    # small saved values, kept per game
 best = game.load("best", 0)
 ```
 
+### Your own keys and text input
+
+The SDK reads each frame's events inside `game.running()`, so **don't call
+`pygame.event.get()` yourself** (the queue is already empty). Use
+`game.events()` for keys of your own, and set `game.typing = True` while a
+text box is open, so typed keys don't also act as buttons and Esc doesn't quit:
+
+```python
+for ev in game.events():
+    if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r:
+        restart()
+
+game.typing = name_box_open
+if name_box_open:
+    for ev in game.events():
+        if ev.type == pygame.KEYDOWN and ev.unicode.isprintable():
+            name += ev.unicode
+```
+
 Actions: `up down left right a b x y lb rb start select`. Controllers, D-pads,
 sticks and the keyboard all map to them, so you don't handle devices yourself.
 Everything else is plain [pygame](https://www.pygame.org/docs/).

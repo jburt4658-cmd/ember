@@ -238,8 +238,16 @@ class AppShelf:
         finally:
             self.download_busy = False
 
+    def all_events(self):
+        # The SDK collects each frame's events; pygame.event.get() would find
+        # the queue already empty. (Older SDKs don't have events(): no keys.)
+        return getattr(self.game, "events", lambda: [])()
+
+    def key_events(self):
+        return [e for e in self.all_events() if e.type == pygame.KEYDOWN]
+
     def handle_url_keys(self):
-        for event in pygame.event.get(pygame.KEYDOWN):
+        for event in self.key_events():
             if event.key == pygame.K_ESCAPE:
                 self.url_mode = False
             elif event.key == pygame.K_RETURN:
@@ -251,7 +259,7 @@ class AppShelf:
 
     def handle_keyboard(self):
         """Keyboard navigation for PCs/keyboards; gamepad mappings still work."""
-        for event in pygame.event.get(pygame.KEYDOWN):
+        for event in self.key_events():
             if event.key in (pygame.K_UP, pygame.K_w):
                 if self.apps:
                     self.selected = (self.selected - 1) % len(self.apps)
@@ -280,6 +288,9 @@ class AppShelf:
             self.download_result = None
             if ok:
                 self.refresh()
+        # While the URL box is open the keyboard types (and Esc closes the box
+        # instead of quitting the app).
+        self.game.typing = self.url_mode
         if self.url_mode:
             self.handle_url_keys()
             return
@@ -295,7 +306,7 @@ class AppShelf:
                 self.set_usb_root()
         # Optional pointer input for SDK builds that expose pygame mouse events.
         try:
-            for event in pygame.event.get(pygame.MOUSEBUTTONDOWN):
+            for event in [e for e in self.all_events() if e.type == pygame.MOUSEBUTTONDOWN]:
                 if event.button == 1:
                     for key, (rect, enabled) in self.buttons.items():
                         if enabled and rect.collidepoint(event.pos):
