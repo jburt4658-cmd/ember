@@ -2,6 +2,8 @@
 
     blender -b --python tools/render-controller.py -- MODEL.glb OUTDIR [FRAMES]
 
+Uses the GPU automatically when there is one (RENDER_DEVICE=cpu forces the CPU).
+
 Writes OUTDIR/power_000.png..., OUTDIR/pair_000.png... (transparent PNGs) and
 OUTDIR/anim.json with the on-screen position of the Xbox button and the pair
 button in every frame, so the launcher can draw highlights on them.
@@ -108,10 +110,43 @@ if xbox:
 
 # --------------------------------------------------------------- render ----
 scene.render.engine = "CYCLES"
-scene.cycles.device = "CPU"
-# Some Blender builds (e.g. Ubuntu's) have no denoiser: use more samples instead.
-scene.cycles.samples = int(os.environ.get("SAMPLES", "96"))
-scene.cycles.use_denoising = False
+
+
+def use_gpu():
+    """Use the GPU if there is one (OptiX on RTX cards, then CUDA/HIP/oneAPI/Metal)."""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except KeyError:
+        return False
+    for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+        try:
+            prefs.compute_device_type = kind
+        except TypeError:
+            continue
+        prefs.get_devices()
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if gpus:
+            for d in prefs.devices:
+                d.use = d.type == kind
+            scene.cycles.device = "GPU"
+            print(f"Rendering on {kind}: " + ", ".join(d.name for d in gpus), flush=True)
+            return True
+    return False
+
+
+if os.environ.get("RENDER_DEVICE", "auto").lower() == "cpu" or not use_gpu():
+    scene.cycles.device = "CPU"
+    print("Rendering on the CPU", flush=True)
+# Denoise when this Blender has a denoiser (blender.org builds do; Ubuntu's
+# doesn't): then far fewer samples are needed for clean frames.
+try:
+    scene.cycles.use_denoising = True
+    scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    denoise = bpy.app.build_options.openimagedenoise if hasattr(bpy.app.build_options, "openimagedenoise") else True
+except (TypeError, AttributeError):
+    denoise = False
+scene.cycles.use_denoising = bool(denoise)
+scene.cycles.samples = int(os.environ.get("SAMPLES", "32" if denoise else "96"))
 scene.render.film_transparent = True
 scene.render.resolution_x, scene.render.resolution_y = W, H
 scene.render.resolution_percentage = 100
