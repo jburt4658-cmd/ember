@@ -1,0 +1,2 @@
+ember ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot
+ember ALL=(root) NOPASSWD: /usr/local/sbin/ember-install, /usr/local/sbin/ember-update, /usr/local/sbin/ember-net

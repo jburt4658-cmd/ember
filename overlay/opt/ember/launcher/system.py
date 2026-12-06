@@ -1,0 +1,776 @@
+"""EMBER launcher: install, network and update screens.
+
+Mixed into the App class in ember.py. Long jobs (installing, downloading
+updates, Wi-Fi scans) run in background threads so the screen keeps animating.
+"""
+import json
+import os
+import queue
+import subprocess
+import threading
+import time
+
+import pygame
+
+W, H = 1280, 720
+TEXT = (240, 236, 232)
+TEXT_DIM = (160, 152, 146)
+TEXT_FAINT = (105, 99, 95)
+EMBER = (255, 112, 40)
+EMBER_HOT = (255, 170, 60)
+PANEL = (38, 35, 35)
+PANEL_HI = (52, 47, 46)
+DANGER = (226, 74, 58)
+DARK_TEXT = (25, 20, 18)
+
+UP, DOWN, LEFT, RIGHT, A, B, X, Y, LB, RB, START = (
+    "up", "down", "left", "right", "a", "b", "x", "y", "lb", "rb", "start")
+
+
+def sudo(*args):
+    return ["sudo", "-n", *args]
+
+
+def human_size(n):
+    gb = n / 1e9
+    return f"{gb:.0f} GB" if gb >= 10 else f"{gb:.1f} GB"
+
+
+def is_installed():
+    forced = os.environ.get("EMBER_FORCE_MODE")
+    if forced:
+        return forced == "installed"
+    try:
+        return "ember.installed=1" in open("/proc/cmdline").read().split()
+    except OSError:
+        return False
+
+
+class Task:
+    """Runs a command in a thread; output lines are handed to the UI thread."""
+
+    def __init__(self, cmd, on_line=None, on_done=None, stdin_text=None):
+        self.cmd, self.on_line, self.on_done = cmd, on_line, on_done
+        self.lines, self.q, self.rc = [], queue.Queue(), None
+        self.stdin_text = stdin_text
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            p = subprocess.Popen(self.cmd, stdin=subprocess.PIPE if self.stdin_text is not None else subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            if self.stdin_text is not None:
+                p.stdin.write(self.stdin_text + "\n")
+                p.stdin.close()
+            for line in p.stdout:
+                self.q.put(("line", line.rstrip("\n")))
+            self.q.put(("done", p.wait()))
+        except OSError as e:
+            self.q.put(("line", f"ERROR {e}"))
+            self.q.put(("done", 127))
+
+    def poll(self):
+        """Deliver queued output; returns True when the task has finished."""
+        while True:
+            try:
+                kind, val = self.q.get_nowait()
+            except queue.Empty:
+                return False
+            if kind == "line":
+                self.lines.append(val)
+                if self.on_line:
+                    self.on_line(val)
+            else:
+                self.rc = val
+                if self.on_done:
+                    self.on_done(val, self.lines)
+                return True
+
+
+def last_json(lines):
+    for line in reversed(lines):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    return {}
+
+
+def error_of(lines, default="Something went wrong"):
+    for line in reversed(lines):
+        if line.startswith("ERROR "):
+            return line[6:]
+    return default
+
+
+KEY_ROWS = {
+    "lower": ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-"],
+    "upper": ["1234567890", "QWERTYUIOP", "ASDFGHJKL\"", "ZXCVBNM;:_"],
+    "symbols": ["!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~€£¥§°±×÷"],
+}
+KEY_SPECIAL = ["Shift", "#+=", "Space", "Delete", "Done"]
+
+
+class SystemMixin:
+    # ------------------------------------------------------------ setup ----
+    def system_init(self):
+        self.tasks = []
+        self.installed = is_installed()
+        self.setup = None
+        self.update_state = None     # result of the last update check
+        self.update_available = False
+        if not self.installed:
+            self.start_setup()
+        else:
+            self.run_task(sudo("/usr/local/sbin/ember-update", "mark-good"))
+            self.run_task(sudo("/usr/local/sbin/ember-update", "status"), on_done=self._after_status)
+            self.auto_check_at = time.monotonic() + 45  # quiet update check once the network is up
+
+    def run_task(self, cmd, on_line=None, on_done=None, stdin_text=None):
+        t = Task(cmd, on_line, on_done, stdin_text)
+        self.tasks.append(t)
+        return t
+
+    def poll_tasks(self):
+        if not getattr(self, "tasks", None):
+            return False
+        busy = False
+        for t in list(self.tasks):
+            if t.poll():
+                self.tasks.remove(t)
+                self.dirty = True
+            else:
+                busy = True
+        if self.installed and getattr(self, "auto_check_at", None) and time.monotonic() > self.auto_check_at:
+            self.auto_check_at = time.monotonic() + 6 * 3600
+            self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=self._after_auto_check)
+        return busy
+
+    def _after_status(self, rc, lines):
+        st = last_json(lines)
+        if st.get("edition") == "base":
+            self.start_required_update()
+            return
+        if st.get("rolledback"):
+            self.modal = {"title": "Update didn't start",
+                          "lines": ["The last update didn't start properly, so EMBER went back to",
+                                    f"the version that worked (EMBER {st.get('version', '')}). Your games and saves are safe."],
+                          "options": [("OK", None)], "sel": 0, "wide": True}
+            self.run_task(sudo("/usr/local/sbin/ember-update", "ack"))
+
+    def _after_auto_check(self, rc, lines):
+        res = last_json(lines)
+        if res.get("required") and not self.setup:
+            self.start_required_update()
+            return
+        if res.get("available"):
+            self.update_state = res
+            if not self.update_available:
+                self.update_available = True
+                self.build()
+                self.show_toast(f"Update available: EMBER {res.get('new_version', '')}")
+
+    # --------------------------------------------------- required update ----
+    def start_required_update(self):
+        """Blocks the dashboard until the update is installed (base system, or
+        an update the server marked as required)."""
+        self.setup = {"title": "One more step", "required": True, "pct": None,
+                      "sub": "Checking for the latest EMBER…"}
+        self.modal = None
+
+        def checked(rc, lines):
+            res = last_json(lines)
+            if res.get("available"):
+                mb = res.get("size", 0) // 1048576
+                self.setup.update(sub=f"Downloading EMBER {res.get('new_version', '')}  ({mb} MB)")
+                self.required_download()
+            elif res.get("error"):
+                offline = any(k in res["error"] for k in ("urlopen", "resolution", "Name or service", "unreachable", "timed out", "Network"))
+                why = "EMBER needs the internet to download the rest of the system." if offline else res["error"][:90]
+                self.setup.update(title="Connect to the internet", sub=why)
+                self.modal = {"title": "Connect to the internet" if offline else "Can't reach the update server",
+                              "lines": [why, "", "Plug in a network cable, or choose a Wi-Fi network."],
+                              "options": [("Choose Wi-Fi network", self.open_network),
+                                          ("Try again", self.start_required_update),
+                                          ("Power off", lambda: self.power("poweroff"))],
+                              "sel": 1, "wide": True, "locked": True}
+            else:
+                self.setup = None   # nothing required after all
+                self.build()
+
+        self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=checked)
+
+    def required_download(self):
+        self.setup.update(pct=0, step="Starting")
+
+        def on_line(line):
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                self.setup["pct"] = int(parts[1])
+                self.setup["step"] = parts[2] if len(parts) > 2 else ""
+
+        def on_done(rc, lines):
+            if rc == 0 and "DONE" in lines:
+                self.setup.update(title="Ready", sub="Restarting into EMBER…", pct=100, step="Done")
+                self.draw()
+                self.present()
+                time.sleep(2)
+                self.power("reboot")
+            else:
+                err = error_of(lines, "The download stopped.")
+                self.setup.update(title="Download failed", sub=err[:90], pct=None)
+                self.modal = {"title": "Download failed", "lines": [err[:90]],
+                              "options": [("Try again", self.start_required_update),
+                                          ("Choose Wi-Fi network", self.open_network)],
+                              "sel": 0, "locked": True}
+
+        self.run_task(sudo("/usr/local/sbin/ember-update", "apply"), on_line, on_done)
+
+    def start_setup(self):
+        self.setup = {"title": "Getting ready", "sub": "Looking at this PC's drives…", "pct": None, "plan": None}
+        self.modal = None
+        self.run_task(sudo("/usr/local/sbin/ember-install", "--plan"), on_done=self._after_plan)
+
+    def _drive_name(self, plan):
+        return f"{plan.get('model') or 'Drive'} ({human_size(plan.get('size', 0))})"
+
+    def _after_plan(self, rc, lines):
+        plan = last_json(lines)
+        self.setup["plan"] = plan
+        mode = plan.get("mode")
+        if mode in ("whole", "alongside"):
+            self.begin_install(plan["disk"], mode)
+        elif mode == "needs-wipe":
+            self.ask_wipe(plan)
+        elif mode == "installed":
+            self.setup.update(title="EMBER is already installed",
+                              sub="Remove the USB stick and restart to start EMBER.")
+            self.modal = {"title": "EMBER is installed", "lines": ["Remove the USB stick, then restart."],
+                          "options": [("Restart", lambda: self.power("reboot")),
+                                      ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
+        else:
+            why = {"none": "No internal drive was found to install EMBER on.",
+                   "too-small": "The drive is too small: EMBER needs at least 8 GB."}.get(mode, error_of(lines, "Couldn't read the drives."))
+            self.setup.update(title="Can't install", sub=why)
+            self.modal = {"title": "Can't install EMBER", "lines": [why],
+                          "options": [("Try again", self.start_setup),
+                                      ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
+
+    def ask_wipe(self, plan):
+        os_name = plan.get("os") or "another system"
+        free_gb = plan.get("free", 0) / 1e9
+        self.setup.update(title="Not enough free space", sub=self._drive_name(plan))
+        self.modal = {
+            "title": "Not enough free space",
+            "lines": [f"{self._drive_name(plan)} has {os_name} on it and only {free_gb:.1f} GB of",
+                      "unpartitioned space. EMBER needs 5 GB next to it.",
+                      "",
+                      "You can erase the whole drive and give it to EMBER.",
+                      "To keep it instead, shrink a partition by 5 GB in that system (in Windows:",
+                      "Disk Management, right-click C:, Shrink Volume), then start this USB again."],
+            "options": [("Erase drive and install EMBER", lambda: self.confirm_wipe(plan)),
+                        ("Power off", lambda: self.power("poweroff"))],
+            "sel": 1, "wide": True, "locked": True,
+        }
+
+    def confirm_wipe(self, plan):
+        os_name = plan.get("os") or "everything"
+        self.modal = {
+            "title": "Erase this drive?",
+            "lines": [f"Everything on {self._drive_name(plan)} will be deleted,",
+                      f"including {os_name} and all files on it. This can't be undone."],
+            "options": [("Cancel", lambda: self.ask_wipe(plan)),
+                        ("Erase everything", lambda: self.begin_install(plan["disk"], "wipe"))],
+            "sel": 0, "wide": True, "locked": True, "danger": 1,
+        }
+
+    def begin_install(self, disk, mode):
+        plan = self.setup.get("plan") or {}
+        where = {"whole": f"on {self._drive_name(plan)}",
+                 "wipe": f"on {self._drive_name(plan)}",
+                 "alongside": f"next to {plan.get('os') or 'the existing system'} on {self._drive_name(plan)}"}[mode]
+        self.modal = None
+        self.setup.update(title="Installing EMBER", sub=f"Installing {where}", pct=0, step="Starting")
+
+        def on_line(line):
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                self.setup["pct"] = int(parts[1])
+                self.setup["step"] = parts[2] if len(parts) > 2 else ""
+
+        def on_done(rc, lines):
+            if rc == 0 and "DONE" in lines:
+                self.setup.update(title="EMBER is installed", sub="Remove the USB stick, then restart.", pct=100, step="Done")
+                self.modal = {"title": "All done!", "lines": ["Remove the USB stick, then press A to restart."],
+                              "options": [("Restart", lambda: self.power("reboot"))], "sel": 0, "locked": True}
+            else:
+                err = error_of(lines, "The install stopped unexpectedly.")
+                self.setup.update(title="Install failed", sub=err, pct=None)
+                self.modal = {"title": "Install failed", "lines": [err[:90]],
+                              "options": [("Try again", self.start_setup),
+                                          ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
+
+        self.run_task(sudo("/usr/local/sbin/ember-install", "--install", disk, mode), on_line, on_done)
+
+    def power(self, what):
+        self.modal = None
+        self.draw_message("Restarting…" if what == "reboot" else "Shutting down…")
+        subprocess.call(["sudo", "-n", "/usr/bin/systemctl", what])
+
+    def draw_setup(self, s):
+        st = self.setup
+        self.draw_logo(s, (W // 2 - 80, 150), 40)
+        self.text(s, st["title"], (W // 2, 270), 40, TEXT, "ExtraBold", "midtop")
+        self.text(s, st.get("sub", ""), (W // 2, 330), 22, TEXT_DIM, "Medium", "midtop")
+        pct = st.get("pct")
+        bar = pygame.Rect(W // 2 - 300, 400, 600, 12)
+        if pct is not None:
+            pygame.draw.rect(s, PANEL_HI, bar, border_radius=6)
+            fill = bar.copy()
+            fill.width = max(12, int(bar.width * pct / 100))
+            pygame.draw.rect(s, EMBER, fill, border_radius=6)
+            self.text(s, f"{st.get('step', '')}  ·  {pct}%", (W // 2, 428), 18, TEXT_DIM, "SemiBold", "midtop")
+            if pct < 100:
+                self.text(s, "Don't turn off the PC", (W // 2, 470), 18, TEXT_FAINT, "Medium", "midtop")
+        elif not self.modal:
+            # Indeterminate: three pulsing dots.
+            t = time.monotonic()
+            for i in range(3):
+                a = 0.3 + 0.7 * (0.5 + 0.5 * __import__("math").sin(t * 4 - i * 0.9))
+                pygame.draw.circle(s, tuple(int(c * a) for c in EMBER), (W // 2 - 27 + i * 27, 406), 7)
+
+    # ---------------------------------------------------------- network ----
+    def open_network(self):
+        self.modal = {"kind": "wifi", "title": "Network", "status": None, "networks": [], "sel": 0,
+                      "scanning": True, "msg": "Looking for networks…"}
+        self.refresh_network(scan=True)
+
+    def refresh_network(self, scan=False):
+        def got_status(rc, lines):
+            if self.modal and self.modal.get("kind") == "wifi":
+                self.modal["status"] = last_json(lines)
+
+        def got_scan(rc, lines):
+            m = self.modal
+            if not (m and m.get("kind") == "wifi"):
+                return
+            res = last_json(lines)
+            m["scanning"] = False
+            m["networks"] = res.get("networks", [])
+            m["sel"] = min(m["sel"], max(0, len(m["networks"]) - 1))
+            m["msg"] = res.get("error") or ("" if m["networks"] else "No Wi-Fi networks found")
+
+        self.run_task(sudo("/usr/local/sbin/ember-net", "status"), on_done=got_status)
+        if scan:
+            self.modal["scanning"] = True
+            self.run_task(sudo("/usr/local/sbin/ember-net", "scan"), on_done=got_scan)
+
+    def wifi_connect(self, net, password=""):
+        m = self.modal = {"kind": "wifi", "title": "Network", "status": None, "networks": [], "sel": 0,
+                          "scanning": True, "msg": f"Connecting to {net['ssid']}…"}
+
+        def done(rc, lines):
+            res = last_json(lines)
+            if res.get("ok") and self.setup and self.setup.get("required"):
+                self.show_toast(f"Connected to {net['ssid']}")
+                self.start_required_update()
+                return
+            if res.get("ok"):
+                self.show_toast(f"Connected to {net['ssid']}")
+            else:
+                self.show_toast(res.get("error") or "Couldn't connect")
+            if self.modal is m:
+                m["msg"] = ""
+                self.refresh_network(scan=True)
+
+        self.run_task(sudo("/usr/local/sbin/ember-net", "connect", net["ssid"]), on_done=done, stdin_text=password)
+
+    def wifi_action(self, a):
+        m = self.modal
+        nets = m["networks"]
+        if a in (UP, LEFT) and nets:
+            m["sel"] = (m["sel"] - 1) % len(nets)
+        elif a in (DOWN, RIGHT) and nets:
+            m["sel"] = (m["sel"] + 1) % len(nets)
+        elif a == A and nets and not m["scanning"]:
+            net = nets[m["sel"]]
+            if net["connected"]:
+                return
+            if net["security"] == "psk" and not net["known"]:
+                self.open_keyboard(f"Password for {net['ssid']}", secret=True,
+                                   on_done=lambda pw: self.wifi_connect(net, pw),
+                                   on_cancel=self.open_network)
+            else:
+                self.wifi_connect(net)
+        elif a == X and nets:
+            net = nets[m["sel"]]
+            if net["known"]:
+                self.run_task(sudo("/usr/local/sbin/ember-net", "forget", net["ssid"]),
+                              on_done=lambda rc, l: (self.show_toast(f"Forgot {net['ssid']}"), self.refresh_network(scan=True)))
+        elif a == Y and not m["scanning"]:
+            m["msg"] = "Looking for networks…"
+            self.refresh_network(scan=True)
+        elif a in (B, START):
+            self.modal = None
+            if self.setup and self.setup.get("required"):
+                self.start_required_update()
+
+    def draw_wifi(self, s, m):
+        r = self.modal_frame(s, 860, 560, m["title"])
+        st = m.get("status") or {}
+        line = "Checking connection…"
+        if st:
+            wired = [w for w in st.get("wired", []) if w.get("ip")]
+            wifi = st.get("wifi", {})
+            if wired:
+                line = f"Wired: connected  ·  {wired[0]['ip']}"
+            elif wifi.get("ssid"):
+                line = f"Wi-Fi: {wifi['ssid']}" + (f"  ·  {wifi['ip']}" if wifi.get("ip") else "  ·  getting address…")
+            elif not wifi.get("present"):
+                line = "Not connected  ·  plug in a network cable (no Wi-Fi adapter found)"
+            else:
+                line = "Not connected  ·  pick a Wi-Fi network below or plug in a cable"
+        self.text(s, line, (r.left + 36, r.top + 82), 18, EMBER_HOT if st.get("online") else TEXT_DIM, "SemiBold")
+        y = r.top + 124
+        nets = m["networks"]
+        if m.get("msg") or m["scanning"]:
+            self.text(s, m.get("msg") or "Looking for networks…", (r.left + 36, y + 6), 18, TEXT_DIM, "Medium")
+            y += 40
+        rows = 6
+        first = max(0, min(m["sel"] - rows // 2, len(nets) - rows))
+        for i, net in enumerate(nets[first:first + rows]):
+            idx = first + i
+            row = pygame.Rect(r.left + 30, y, r.width - 60, 52)
+            sel = idx == m["sel"]
+            pygame.draw.rect(s, EMBER if sel else PANEL_HI, row, border_radius=12)
+            col = DARK_TEXT if sel else TEXT
+            self.text(s, net["ssid"][:40], (row.left + 20, row.centery), 20, col, "Bold", "midleft")
+            tag = "Connected" if net["connected"] else ("Saved" if net["known"] else ("Open" if net["security"] == "open" else ""))
+            if tag:
+                self.text(s, tag, (row.right - 120, row.centery), 16, col, "SemiBold", "midright")
+            for b in range(4):  # signal bars
+                h = 6 + b * 5
+                c = col if b < net["signal"] else (tuple(v // 2 for v in col) if sel else TEXT_FAINT)
+                pygame.draw.rect(s, c, (row.right - 90 + b * 9, row.centery + 10 - h, 6, h), border_radius=2)
+            if net["security"] != "open":
+                lx, ly = row.right - 32, row.centery
+                pygame.draw.rect(s, col, (lx - 7, ly - 2, 14, 11), border_radius=2)
+                pygame.draw.arc(s, col, (lx - 5, ly - 10, 10, 14), 0, 3.14, 2)
+            y += 60
+        hints = "A Connect   X Forget   Y Scan again   B Close"
+        self.text(s, hints, (r.left + 36, r.bottom - 40), 16, TEXT_FAINT, "SemiBold")
+
+    # ---------------------------------------------------------- keyboard ----
+    def open_keyboard(self, title, secret=False, on_done=None, on_cancel=None):
+        self.modal = {"kind": "keyboard", "title": title, "text": "", "secret": secret, "show": False,
+                      "layer": "lower", "row": 1, "col": 0, "on_done": on_done, "on_cancel": on_cancel}
+
+    def keyboard_rows(self, m):
+        return KEY_ROWS[m["layer"]] + [KEY_SPECIAL]
+
+    def keyboard_press(self, m):
+        rows = self.keyboard_rows(m)
+        key = rows[m["row"]][m["col"]]
+        if m["row"] == len(rows) - 1:
+            if key == "Shift":
+                m["layer"] = "lower" if m["layer"] == "upper" else "upper"
+            elif key == "#+=":
+                m["layer"] = "lower" if m["layer"] == "symbols" else "symbols"
+            elif key == "Space":
+                m["text"] += " "
+            elif key == "Delete":
+                m["text"] = m["text"][:-1]
+            elif key == "Done":
+                self.keyboard_finish(m)
+        else:
+            m["text"] += key
+            if m["layer"] == "upper":
+                m["layer"] = "lower"  # one capital, like a phone keyboard
+
+    def keyboard_finish(self, m):
+        self.modal = None
+        if m.get("on_done"):
+            m["on_done"](m["text"])
+
+    def keyboard_action(self, a):
+        m = self.modal
+        rows = self.keyboard_rows(m)
+        if a in (UP, DOWN):
+            old_len = len(rows[m["row"]])
+            m["row"] = (m["row"] + (-1 if a == UP else 1)) % len(rows)
+            new_len = len(rows[m["row"]])
+            m["col"] = min(new_len - 1, int((m["col"] + 0.5) * new_len / old_len))
+        elif a in (LEFT, RIGHT):
+            m["col"] = (m["col"] + (-1 if a == LEFT else 1)) % len(rows[m["row"]])
+        elif a == A:
+            self.keyboard_press(m)
+        elif a == B:
+            if m["text"]:
+                m["text"] = m["text"][:-1]
+            else:
+                self.modal = None
+                if m.get("on_cancel"):
+                    m["on_cancel"]()
+        elif a == Y:
+            m["layer"] = "lower" if m["layer"] == "upper" else "upper"
+        elif a == X:
+            m["show"] = not m["show"]
+        elif a == START:
+            self.keyboard_finish(m)
+
+    def keyboard_event(self, ev):
+        """Typing on a real keyboard while the on-screen one is open."""
+        m = self.modal
+        if ev.type == pygame.TEXTINPUT:
+            m["text"] += ev.text
+            return True
+        if ev.type == pygame.KEYDOWN:
+            if ev.key == pygame.K_BACKSPACE:
+                m["text"] = m["text"][:-1]
+            elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.keyboard_finish(m)
+            elif ev.key == pygame.K_ESCAPE:
+                self.modal = None
+                if m.get("on_cancel"):
+                    m["on_cancel"]()
+            return True
+        if ev.type == pygame.KEYUP:
+            return True
+        return False
+
+    def draw_keyboard(self, s, m):
+        r = self.modal_frame(s, 900, 560, m["title"])
+        box = pygame.Rect(r.left + 36, r.top + 84, r.width - 72, 56)
+        pygame.draw.rect(s, (24, 22, 22), box, border_radius=12)
+        pygame.draw.rect(s, EMBER, box, 2, border_radius=12)
+        shown = m["text"] if (m["show"] or not m["secret"]) else "•" * len(m["text"])
+        f = self.fonts.get(24, "SemiBold")
+        while shown and f.size(shown)[0] > box.width - 50:
+            shown = shown[1:]
+        img = self.text(s, shown, (box.left + 18, box.centery), 24, TEXT, "SemiBold", "midleft")
+        if int(time.monotonic() * 2) % 2 == 0:
+            cx = (img.right if shown else box.left + 18) + 3
+            pygame.draw.line(s, EMBER_HOT, (cx, box.top + 14), (cx, box.bottom - 14), 2)
+        rows = self.keyboard_rows(m)
+        y = box.bottom + 22
+        for ri, row in enumerate(rows):
+            special = ri == len(rows) - 1
+            n = len(row)
+            gap = 8
+            if special:
+                widths = [120, 110, 290, 130, 130]
+            else:
+                widths = [(r.width - 72 - gap * (n - 1)) // n] * n
+            total = sum(widths) + gap * (n - 1)
+            x = r.left + (r.width - total) // 2
+            for ci, key in enumerate(row):
+                kr = pygame.Rect(x, y, widths[ci], 52)
+                sel = ri == m["row"] and ci == m["col"]
+                active = special and ((key == "Shift" and m["layer"] == "upper") or (key == "#+=" and m["layer"] == "symbols"))
+                bg = EMBER if sel else ((90, 70, 60) if active else PANEL_HI)
+                if special and key == "Done" and not sel:
+                    bg = (70, 52, 44)
+                pygame.draw.rect(s, bg, kr, border_radius=10)
+                self.text(s, key, kr.center, 18 if special else 22, DARK_TEXT if sel else TEXT, "Bold", "center")
+                x += widths[ci] + gap
+            y += 60
+        hint = "A Type   B Delete   Y Shift   X Show password   Start Done" if m["secret"] else "A Type   B Delete   Y Shift   Start Done"
+        self.text(s, hint, (r.left + 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold")
+
+    # ----------------------------------------------------------- updates ----
+    def open_update(self):
+        self.modal = {"kind": "update", "title": "System update", "state": "checking", "info": {}, "pct": 0,
+                      "step": "", "sel": 0}
+
+        def done(rc, lines):
+            m = self.modal
+            if not (m and m.get("kind") == "update"):
+                return
+            info = last_json(lines)
+            m["info"] = info
+            self.update_state = info
+            self.update_available = bool(info.get("available"))
+            self.build()
+            m["state"] = "available" if info.get("available") else ("error" if info.get("error") else "current")
+
+        self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=done)
+
+    def apply_update(self):
+        m = self.modal
+        m.update(state="downloading", pct=0, step="Starting")
+
+        def on_line(line):
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                m["pct"] = int(parts[1])
+                m["step"] = parts[2] if len(parts) > 2 else ""
+
+        def on_done(rc, lines):
+            if rc == 0 and "DONE" in lines:
+                m["state"] = "ready"
+                self.update_available = False
+                self.build()
+            else:
+                m["state"] = "failed"
+                m["info"] = dict(m["info"], error=error_of(lines, "The download stopped."))
+
+        self.run_task(sudo("/usr/local/sbin/ember-update", "apply"), on_line, on_done)
+
+    def update_action(self, a):
+        m = self.modal
+        st = m["state"]
+        if st == "downloading":
+            return  # can't cancel mid-download (the new slot would be half-written)
+        if st == "available":
+            if a == A:
+                self.apply_update()
+            elif a in (B, START):
+                self.modal = None
+        elif st == "ready":
+            if a in (LEFT, RIGHT, UP, DOWN):
+                m["sel"] = 1 - m["sel"]
+            elif a == A:
+                if m["sel"] == 0:
+                    self.power("reboot")
+                else:
+                    self.modal = None
+            elif a in (B, START):
+                self.modal = None
+        elif a in (A, B, START):
+            self.modal = None
+
+    def draw_update(self, s, m):
+        r = self.modal_frame(s, 760, 420, m["title"])
+        info = m.get("info") or {}
+        st = m["state"]
+        cur = f"EMBER {info.get('version', '')}" if info.get("version") else "EMBER"
+        x, y = r.left + 36, r.top + 86
+
+        def button(label, sel, yy, wide=False):
+            b = pygame.Rect(x - 6, yy, (r.width - 60) if wide else 300, 50)
+            pygame.draw.rect(s, EMBER if sel else PANEL_HI, b, border_radius=12)
+            self.text(s, label, (b.left + 20, b.centery), 20, DARK_TEXT if sel else TEXT, "Bold", "midleft")
+            return b
+
+        if st == "checking":
+            self.text(s, "Checking for updates…", (x, y), 22, TEXT_DIM, "Medium")
+        elif st == "current":
+            self.text(s, "EMBER is up to date", (x, y), 28, TEXT, "Bold")
+            self.text(s, f"{cur}  (build {info.get('build', '?')})", (x, y + 44), 18, TEXT_DIM, "Medium")
+            button("OK", True, r.bottom - 86, wide=True)
+        elif st == "error":
+            self.text(s, "Couldn't check for updates", (x, y), 28, TEXT, "Bold")
+            err = info.get("error", "")
+            if "urlopen" in err or "Name or service" in err or "resolution" in err or "unreachable" in err.lower():
+                err = "No internet connection. Settings  ›  Network to connect."
+            for i, ln in enumerate(self.wrap_lines(err, 18, r.width - 80, 3)):
+                self.text(s, ln, (x, y + 46 + i * 26), 18, TEXT_DIM, "Medium")
+            self.text(s, f"You have {cur}.", (x, y + 140), 18, TEXT_FAINT, "Medium")
+            button("OK", True, r.bottom - 86, wide=True)
+        elif st == "available":
+            self.text(s, f"EMBER {info.get('new_version', '')} is available", (x, y), 28, TEXT, "Bold")
+            self.text(s, f"You have {cur}  ·  download {info.get('size', 0) // 1048576} MB", (x, y + 44), 18, TEXT_DIM, "Medium")
+            for i, ln in enumerate(self.wrap_lines(info.get("notes", ""), 18, r.width - 80, 3)):
+                self.text(s, ln, (x, y + 84 + i * 26), 18, TEXT, "Regular")
+            button("Download and install", True, r.bottom - 86, wide=True)
+        elif st == "downloading":
+            self.text(s, "Updating…", (x, y), 28, TEXT, "Bold")
+            self.text(s, "You can keep using EMBER. Don't turn it off until it's done.", (x, y + 44), 18, TEXT_DIM, "Medium")
+            bar = pygame.Rect(x, y + 110, r.width - 72, 12)
+            pygame.draw.rect(s, PANEL_HI, bar, border_radius=6)
+            fill = bar.copy()
+            fill.width = max(12, int(bar.width * m["pct"] / 100))
+            pygame.draw.rect(s, EMBER, fill, border_radius=6)
+            self.text(s, f"{m['step']}  ·  {m['pct']}%", (x, y + 136), 18, TEXT_DIM, "SemiBold")
+        elif st == "ready":
+            self.text(s, "Update ready", (x, y), 28, TEXT, "Bold")
+            self.text(s, "Restart to finish. If anything goes wrong, EMBER goes back", (x, y + 44), 18, TEXT_DIM, "Medium")
+            self.text(s, "to the current version automatically.", (x, y + 70), 18, TEXT_DIM, "Medium")
+            b1 = pygame.Rect(x - 6, r.bottom - 86, 330, 50)
+            b2 = pygame.Rect(b1.right + 16, b1.top, 330, 50)
+            for i, (b, label) in enumerate(((b1, "Restart now"), (b2, "Later"))):
+                pygame.draw.rect(s, EMBER if m["sel"] == i else PANEL_HI, b, border_radius=12)
+                self.text(s, label, (b.left + 20, b.centery), 20, DARK_TEXT if m["sel"] == i else TEXT, "Bold", "midleft")
+        elif st == "failed":
+            self.text(s, "Update failed", (x, y), 28, TEXT, "Bold")
+            for i, ln in enumerate(self.wrap_lines(info.get("error", ""), 18, r.width - 80, 3)):
+                self.text(s, ln, (x, y + 46 + i * 26), 18, TEXT_DIM, "Medium")
+            self.text(s, "Nothing was changed. You can try again later.", (x, y + 140), 18, TEXT_FAINT, "Medium")
+            button("OK", True, r.bottom - 86, wide=True)
+
+    # ------------------------------------------------------------ shared ----
+    def wrap_lines(self, text, size, width, max_lines):
+        font = self.fonts.get(size, "Medium")
+        words, lines, cur = (text or "").split(), [], ""
+        for w in words:
+            trial = (cur + " " + w).strip()
+            if font.size(trial)[0] <= width:
+                cur = trial
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        return lines[:max_lines]
+
+    def modal_frame(self, s, w, h, title):
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 170))
+        s.blit(shade, (0, 0))
+        r = pygame.Rect(0, 0, w, h)
+        r.center = (W // 2, H // 2)
+        pygame.draw.rect(s, (36, 33, 33), r, border_radius=18)
+        pygame.draw.rect(s, (64, 58, 56), r, 2, border_radius=18)
+        self.text(s, title, (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
+        return r
+
+    def system_action(self, a):
+        """Input for setup and the special screens; True if handled."""
+        m = self.modal
+        if m and m.get("kind") == "wifi":
+            self.wifi_action(a)
+            return True
+        if m and m.get("kind") == "keyboard":
+            self.keyboard_action(a)
+            return True
+        if m and m.get("kind") == "update":
+            self.update_action(a)
+            return True
+        if m and m.get("locked") and a in (B, START):
+            return True  # setup questions must be answered
+        if self.setup and not m:
+            return True  # nothing to do while installing
+        return False
+
+    def system_event(self, ev):
+        m = self.modal
+        if m and m.get("kind") == "keyboard" and ev.type in (pygame.TEXTINPUT, pygame.KEYDOWN, pygame.KEYUP):
+            if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+                return False  # arrows still move around the on-screen keys
+            return self.keyboard_event(ev)
+        return False
+
+    def draw_system_modal(self, s, m):
+        kind = m.get("kind")
+        if kind == "wifi":
+            self.draw_wifi(s, m)
+        elif kind == "keyboard":
+            self.draw_keyboard(s, m)
+        elif kind == "update":
+            self.draw_update(s, m)
+        else:
+            return False
+        return True
+
+    def system_animating(self):
+        m = self.modal
+        if self.setup and self.setup.get("pct") is None and not m:
+            return True
+        if m and m.get("kind") in ("keyboard",):
+            return True  # blinking cursor
+        if m and m.get("kind") == "wifi" and m.get("scanning"):
+            return False
+        return False

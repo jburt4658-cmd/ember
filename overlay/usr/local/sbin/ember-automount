@@ -1,0 +1,38 @@
+#!/bin/sh
+# Mount every unmounted data partition under /media/<label> so the launcher can
+# find roms/ folders on USB sticks and on the PC's own drives.
+UIDN=$(id -u ember 2>/dev/null || echo 1000)
+GIDN=$(id -g ember 2>/dev/null || echo 1000)
+lsblk -rpno NAME | while read -r dev; do
+  # One field per call: blank fields can't shift columns, and nothing a USB
+  # stick reports (like its label) is ever run as code.
+  fs=$(lsblk -dno FSTYPE "$dev" 2>/dev/null)
+  type=$(lsblk -dno TYPE "$dev" 2>/dev/null)
+  mp=$(lsblk -dno MOUNTPOINT "$dev" 2>/dev/null)
+  label=$(lsblk -dno LABEL "$dev" 2>/dev/null)
+  uuid=$(lsblk -dno UUID "$dev" 2>/dev/null)
+  [ "$type" = "part" ] || [ "$type" = "disk" ] || continue
+  [ -n "$mp" ] && continue
+  case "$label" in EMBER-SYS|EMBER-DATA|EMBER-EFI) continue ;; esac
+  case "$fs" in vfat|exfat|ntfs|ext4|ext3|ext2|btrfs|xfs) ;; *) continue ;; esac
+  findmnt -rn -S "$dev" >/dev/null 2>&1 && continue
+  name=$(printf '%s' "${label:-$uuid}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)
+  [ -n "$name" ] || name=$(basename "$dev")
+  dir="/media/$name"
+  [ -e "$dir" ] && mountpoint -q "$dir" && dir="/media/${name}_$(basename "$dev")"
+  mkdir -p "$dir"
+  case "$fs" in
+    vfat|exfat) opts="uid=$UIDN,gid=$GIDN,umask=022,noatime"; mount -t "$fs" -o "$opts" "$dev" "$dir" ;;
+    ntfs) mount -t ntfs3 -o "uid=$UIDN,gid=$GIDN,umask=022,noatime" "$dev" "$dir" 2>/dev/null \
+          || mount -t ntfs3 -o "ro,uid=$UIDN,gid=$GIDN" "$dev" "$dir" 2>/dev/null \
+          || mount -t ntfs-3g -o "uid=$UIDN,gid=$GIDN,umask=022" "$dev" "$dir" ;;
+    *) mount -o noatime "$dev" "$dir" || mount -o ro "$dev" "$dir" ;;
+  esac || rmdir "$dir" 2>/dev/null
+done
+# Remove mount folders whose drive was unplugged.
+for d in /media/*; do
+  [ -d "$d" ] || continue
+  mountpoint -q "$d" && { [ -e "$(findmnt -rno SOURCE "$d")" ] || umount -l "$d"; }
+  mountpoint -q "$d" || rmdir "$d" 2>/dev/null
+done
+exit 0

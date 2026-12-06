@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""EMBER network helper (wired + Wi-Fi via iwd), JSON in/out for the launcher.
+
+    ember-net status          wired / Wi-Fi state and IP addresses
+    ember-net scan            scan, then list Wi-Fi networks (strongest first)
+    ember-net connect SSID    connect; the password (if any) is read from stdin
+    ember-net forget SSID     forget a saved network
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+IWD = "net.connman.iwd"
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def busctl(*args, timeout=15):
+    res = subprocess.run(["busctl", "--json=short", *args], capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "busctl failed")
+    return json.loads(res.stdout) if res.stdout.strip() else None
+
+
+def unwrap(v):
+    return v.get("data") if isinstance(v, dict) and "data" in v else v
+
+
+def objects():
+    try:
+        data = busctl("call", IWD, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    except Exception:
+        return {}
+    objs = data["data"][0]
+    return {path: {iface: {k: unwrap(v) for k, v in props.items()} for iface, props in ifaces.items()}
+            for path, ifaces in objs.items()}
+
+
+def station(objs):
+    for path, ifaces in objs.items():
+        if f"{IWD}.Station" in ifaces:
+            return path, ifaces
+    return None, None
+
+
+def addresses():
+    try:
+        res = subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True, text=True, timeout=5)
+        info = json.loads(res.stdout or "[]")
+    except Exception:
+        return {}
+    addrs = {}
+    for link in info:
+        for a in link.get("addr_info", []):
+            if a.get("family") == "inet" and not a.get("local", "").startswith("127."):
+                addrs[link["ifname"]] = a["local"]
+    return addrs
+
+
+def wired_ifaces():
+    out_ = []
+    for name in sorted(os.listdir("/sys/class/net")):
+        base = f"/sys/class/net/{name}"
+        if name == "lo" or os.path.exists(f"{base}/wireless") or not os.path.exists(f"{base}/device"):
+            continue
+        try:
+            carrier = open(f"{base}/carrier").read().strip() == "1"
+        except OSError:
+            carrier = False
+        out_.append((name, carrier))
+    return out_
+
+
+def cmd_status():
+    addrs = addresses()
+    wired = [{"name": n, "cable": c, "ip": addrs.get(n)} for n, c in wired_ifaces()]
+    objs = objects()
+    spath, st = station(objs)
+    wifi = {"present": spath is not None, "ssid": None, "ip": None, "state": None}
+    if spath:
+        s = st[f"{IWD}.Station"]
+        wifi["state"] = s.get("State")
+        net = s.get("ConnectedNetwork")
+        if net and net in objs:
+            wifi["ssid"] = objs[net].get(f"{IWD}.Network", {}).get("Name")
+        dev = st.get(f"{IWD}.Device", {}).get("Name")
+        wifi["ip"] = addrs.get(dev)
+    online = any(w["ip"] for w in wired) or bool(wifi["ip"])
+    out({"wired": wired, "wifi": wifi, "online": online})
+
+
+def cmd_scan():
+    objs = objects()
+    spath, _ = station(objs)
+    if not spath:
+        return out({"error": "No Wi-Fi adapter found", "networks": []})
+    try:
+        busctl("call", spath, f"{IWD}.Station", "Scan")
+    except Exception:
+        pass  # already scanning
+    for _ in range(16):
+        time.sleep(0.5)
+        try:
+            if not busctl("get-property", IWD, spath, f"{IWD}.Station", "Scanning")["data"]:
+                break
+        except Exception:
+            break
+    objs = objects()
+    try:
+        ordered = busctl("call", spath, f"{IWD}.Station", "GetOrderedNetworks")["data"][0]
+    except Exception:
+        ordered = []
+    nets = []
+    for path, signal in ordered:
+        n = objs.get(path, {}).get(f"{IWD}.Network", {})
+        if not n.get("Name"):
+            continue
+        nets.append({"ssid": n["Name"], "security": n.get("Type", "open"),
+                     "signal": max(0, min(4, int((signal / 100 + 90) / 10))),  # dBm -> 0..4 bars
+                     "known": bool(n.get("KnownNetwork")), "connected": bool(n.get("Connected"))})
+    out({"networks": nets})
+
+
+def psk_path(ssid):
+    # iwd's file naming: plain names as-is, anything else hex-encoded with a leading "=".
+    if ssid and all(c.isalnum() or c in " -_" for c in ssid):
+        return f"/var/lib/iwd/{ssid}.psk"
+    return "/var/lib/iwd/=" + ssid.encode().hex() + ".psk"
+
+
+def find_network(objs, ssid):
+    for path, ifaces in objs.items():
+        n = ifaces.get(f"{IWD}.Network")
+        if n and n.get("Name") == ssid:
+            return path, n
+    return None, None
+
+
+def cmd_connect(ssid):
+    password = sys.stdin.readline().rstrip("\n")
+    objs = objects()
+    path, net = find_network(objs, ssid)
+    if not path:
+        return out({"ok": False, "error": "Network not found: scan again"})
+    if net.get("Type") == "psk":
+        if not 8 <= len(password) <= 63:
+            return out({"ok": False, "error": "Wi-Fi passwords are 8 to 63 characters"})
+        os.makedirs("/var/lib/iwd", exist_ok=True)
+        p = psk_path(ssid)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("[Security]\nPassphrase=" + password.replace("\n", "") + "\n")
+        time.sleep(0.5)  # let iwd pick up the file
+    elif net.get("Type") != "open":
+        return out({"ok": False, "error": "This network type (e.g. enterprise) isn't supported"})
+    try:
+        busctl("call", path, f"{IWD}.Network", "Connect", timeout=40)
+    except Exception as e:
+        msg = str(e)
+        if "Failed" in msg or "InvalidFormat" in msg or "NotConfigured" in msg:
+            msg = "Couldn't connect: check the password"
+        return out({"ok": False, "error": msg[:160]})
+    for _ in range(30):  # wait for an address
+        time.sleep(0.5)
+        objs = objects()
+        _, st = station(objs)
+        dev = st.get(f"{IWD}.Device", {}).get("Name") if st else None
+        if dev and addresses().get(dev):
+            return out({"ok": True})
+    out({"ok": True, "warning": "Connected, waiting for an address"})
+
+
+def cmd_forget(ssid):
+    objs = objects()
+    for path, ifaces in objs.items():
+        k = ifaces.get(f"{IWD}.KnownNetwork")
+        if k and k.get("Name") == ssid:
+            try:
+                busctl("call", path, f"{IWD}.KnownNetwork", "Forget")
+            except Exception as e:
+                return out({"ok": False, "error": str(e)[:160]})
+            return out({"ok": True})
+    out({"ok": False, "error": "Not a saved network"})
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        cmd_status()
+    elif cmd == "scan":
+        cmd_scan()
+    elif cmd == "connect" and len(sys.argv) > 2:
+        cmd_connect(sys.argv[2])
+    elif cmd == "forget" and len(sys.argv) > 2:
+        cmd_forget(sys.argv[2])
+    else:
+        out({"error": "usage: ember-net status|scan|connect SSID|forget SSID"})
+
+
+if __name__ == "__main__":
+    main()

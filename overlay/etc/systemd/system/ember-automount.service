@@ -1,0 +1,7 @@
+[Unit]
+Description=EMBER drive automount
+After=systemd-udev-settle.service local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ember-automount

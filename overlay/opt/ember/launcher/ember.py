@@ -1,0 +1,1248 @@
+#!/usr/bin/env python3
+"""EMBER console launcher.
+
+A controller-driven, tile-based front end for RetroArch. Built to stay light on
+low-end hardware: it renders at 1280x720 (the GPU scales it to the screen), it
+only redraws while something is changing, and it closes its window entirely
+while a game is running.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
+import pygame  # noqa: E402
+
+from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from system import SystemMixin  # noqa: E402
+
+try:
+    from pygame._sdl2 import controller as sdlcontroller
+except Exception:  # pragma: no cover - very old pygame
+    sdlcontroller = None
+
+def _read_version():
+    try:
+        return open("/etc/ember-version").read().split()[0]
+    except (OSError, IndexError):
+        return "dev"
+
+
+VERSION = _read_version()
+W, H = 1280, 720
+HOME = os.path.expanduser("~")
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORE_DIRS = ["/usr/lib/x86_64-linux-gnu/libretro", "/usr/local/lib/libretro"]
+FONT_DIR = "/usr/share/fonts/opentype/inter"
+RA_CONFIG = os.path.join(HOME, ".config/retroarch/retroarch.cfg")
+LOCAL_DATA = os.path.join(HOME, ".local/share/ember")
+
+# ---------------------------------------------------------------- theme ----
+BG_TOP = (20, 19, 20)
+BG_BOTTOM = (30, 25, 23)
+PANEL = (38, 35, 35)
+PANEL_HI = (52, 47, 46)
+TEXT = (240, 236, 232)
+TEXT_DIM = (160, 152, 146)
+TEXT_FAINT = (105, 99, 95)
+EMBER = (255, 112, 40)
+EMBER_HOT = (255, 170, 60)
+
+SYSTEMS = [
+    # key, label, subtitle, folders, extensions, core, colour
+    ("nes", "NES", "8-bit classics", ["nes", "famicom"],
+     {".nes", ".fds", ".unf", ".unif", ".zip", ".7z"}, "nestopia_libretro.so", (214, 72, 58)),
+    ("snes", "SNES", "16-bit classics", ["snes", "sfc", "superfamicom"],
+     {".sfc", ".smc", ".fig", ".swc", ".bs", ".zip", ".7z"}, "snes9x_libretro.so", (124, 92, 232)),
+    ("gba", "GBA", "Handheld", ["gba", "gameboyadvance"],
+     {".gba", ".zip", ".7z"}, "mgba_libretro.so", (38, 164, 150)),
+    ("psx", "PS1", "32-bit discs", ["psx", "ps1", "playstation"],
+     {".cue", ".chd", ".pbp", ".m3u", ".ccd", ".toc", ".img", ".iso"}, "pcsx_rearmed_libretro.so", (64, 120, 222)),
+]
+SYS = {s[0]: s for s in SYSTEMS}
+ROM_DIR_NAMES = ["roms", "ROMs", "ROMS", "Roms", "ember/roms", "EMBER/roms"]
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def mix(c1, c2, t):
+    return tuple(int(lerp(c1[i], c2[i], t)) for i in range(3))
+
+
+# ------------------------------------------------------------ game data ----
+def mounted_roots():
+    roots = [HOME]
+    try:
+        with open("/proc/mounts") as f:
+            for line in f:
+                mp = line.split()[1].replace("\\040", " ")
+                if mp.startswith("/media/") or mp.startswith("/mnt/"):
+                    roots.append(mp)
+    except OSError:
+        pass
+    return roots
+
+
+def mounts_signature():
+    try:
+        with open("/proc/mounts") as f:
+            return hash(f.read())
+    except OSError:
+        return 0
+
+
+def find_core(name):
+    for d in CORE_DIRS:
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def pretty_title(filename):
+    name = os.path.splitext(filename)[0]
+    # Drop "(USA)", "[!]" style tags for a cleaner tile, keep the original for launching.
+    out, depth = [], 0
+    for ch in name:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+    t = "".join(out).replace("_", " ").strip()
+    return " ".join(t.split()) or name
+
+
+def file_id(path):
+    # Same file reached by different paths (e.g. roms/ vs ROMS/ on a FAT
+    # drive, which ignores case) has the same device + inode.
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return os.path.realpath(path)
+
+
+def scan_games():
+    games = []
+    seen = set()
+    seen_dirs = set()
+    for root in mounted_roots():
+        for rd in ROM_DIR_NAMES:
+            base = os.path.join(root, rd)
+            if not os.path.isdir(base):
+                continue
+            try:
+                entries = os.listdir(base)
+            except OSError:
+                continue
+            for entry in entries:
+                low = entry.lower()
+                for key, _l, _s, folders, exts, _c, _col in SYSTEMS:
+                    if low not in folders:
+                        continue
+                    sysdir = os.path.join(base, entry)
+                    if file_id(sysdir) in seen_dirs:
+                        continue
+                    seen_dirs.add(file_id(sysdir))
+                    for dirpath, dirnames, files in os.walk(sysdir):
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("media", "images", "saves", "states")]
+                        names = set(files)
+                        for fn in files:
+                            ext = os.path.splitext(fn)[1].lower()
+                            if fn.startswith(".") or ext not in exts:
+                                continue
+                            # A disc listed in an .m3u playlist is reached through the playlist.
+                            if key == "psx" and ext != ".m3u" and any(n.lower().endswith(".m3u") and os.path.splitext(n)[0] in fn for n in names):
+                                continue
+                            path = os.path.join(dirpath, fn)
+                            fid = file_id(path)
+                            if fid in seen:
+                                continue
+                            seen.add(fid)
+                            games.append({
+                                "path": path,
+                                "title": pretty_title(fn),
+                                "system": key,
+                                "root": root,
+                                "cover": find_cover(sysdir, dirpath, fn),
+                            })
+    games.sort(key=lambda g: g["title"].lower())
+    return games
+
+
+def find_cover(sysdir, dirpath, fn):
+    stem = os.path.splitext(fn)[0]
+    for d in (os.path.join(sysdir, "media"), os.path.join(sysdir, "images"), dirpath):
+        for ext in (".png", ".jpg", ".jpeg"):
+            p = os.path.join(d, stem + ext)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def writable(path):
+    return os.path.isdir(path) and os.access(path, os.W_OK)
+
+
+class Store:
+    """Recently played list. Kept on the games drive when it is writable, so it
+    survives reboots of the live system."""
+
+    def __init__(self):
+        self.recent = []
+
+    def path_for(self, root):
+        if root != HOME and writable(root):
+            return os.path.join(root, "ember", "recent.json")
+        return os.path.join(LOCAL_DATA, "recent.json")
+
+    def load(self, games):
+        paths = {g["path"] for g in games}
+        merged = {}
+        for root in set(g["root"] for g in games) | {HOME}:
+            p = self.path_for(root)
+            try:
+                with open(p) as f:
+                    for item in json.load(f):
+                        if item.get("path") in paths:
+                            if item["path"] not in merged or item["t"] > merged[item["path"]]["t"]:
+                                merged[item["path"]] = item
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        self.recent = sorted(merged.values(), key=lambda i: -i["t"])[:12]
+
+    def played(self, game):
+        self.recent = [r for r in self.recent if r["path"] != game["path"]]
+        self.recent.insert(0, {"path": game["path"], "t": time.time()})
+        self.recent = self.recent[:12]
+        p = self.path_for(game["root"])
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                json.dump([r for r in self.recent if r["path"].startswith(game["root"])] if game["root"] != HOME else self.recent, f)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- fonts ----
+class Fonts:
+    def __init__(self):
+        self.cache = {}
+
+    def get(self, size, weight="Regular"):
+        key = (size, weight)
+        if key not in self.cache:
+            path = os.path.join(FONT_DIR, f"Inter-{weight}.otf")
+            try:
+                self.cache[key] = pygame.font.Font(path, size)
+            except (OSError, FileNotFoundError):
+                self.cache[key] = pygame.font.Font(None, int(size * 1.3))
+        return self.cache[key]
+
+    def render(self, text, size, color, weight="Regular"):
+        return self.get(size, weight).render(text, True, color)
+
+
+def fit_text(font, text, max_w):
+    if font.size(text)[0] <= max_w:
+        return text
+    while text and font.size(text + "…")[0] > max_w:
+        text = text[:-1]
+    return text + "…"
+
+
+def wrap(font, text, max_w, max_lines=3):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        trial = (cur + " " + w).strip()
+        if font.size(trial)[0] <= max_w:
+            cur = trial
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = fit_text(font, lines[-1] + " …", max_w)
+    return lines
+
+
+# ---------------------------------------------------------------- input ----
+UP, DOWN, LEFT, RIGHT, A, B, X, Y, LB, RB, START = (
+    "up", "down", "left", "right", "a", "b", "x", "y", "lb", "rb", "start")
+DIRS = (UP, DOWN, LEFT, RIGHT)
+
+
+class Input:
+    """Turns keyboard, game controller and raw joystick events into actions,
+    with key-repeat for held directions."""
+
+    REPEAT_DELAY = 0.38
+    REPEAT_RATE = 0.085
+
+    def __init__(self):
+        self.controllers = {}
+        self.controller_joy_ids = set()
+        self.joysticks = {}
+        self.held = {}
+        self.axis_state = {}
+        if sdlcontroller:
+            sdlcontroller.init()
+        pygame.joystick.init()
+        self.refresh()
+
+    def refresh(self):
+        for i in range(pygame.joystick.get_count()):
+            try:
+                if sdlcontroller and sdlcontroller.is_controller(i):
+                    c = sdlcontroller.Controller(i)
+                    jid = c.as_joystick().get_instance_id()
+                    self.controllers[jid] = c
+                    self.controller_joy_ids.add(jid)
+                else:
+                    j = pygame.joystick.Joystick(i)
+                    self.joysticks[j.get_instance_id()] = j
+            except pygame.error:
+                pass
+
+    @property
+    def pad_count(self):
+        return len(self.controllers) + len([j for j in self.joysticks if j not in self.controller_joy_ids])
+
+    def _press(self, action, out):
+        out.append(action)
+        if action in DIRS:
+            self.held[action] = time.monotonic() + self.REPEAT_DELAY
+
+    def _release(self, action):
+        self.held.pop(action, None)
+
+    def _axis(self, source, value, neg, pos, out):
+        prev = self.axis_state.get(source)
+        cur = neg if value < -0.55 else pos if value > 0.55 else None
+        if cur == prev:
+            return
+        if prev:
+            self._release(prev)
+        if cur:
+            self._press(cur, out)
+        self.axis_state[source] = cur
+
+    def handle(self, ev, out):
+        t = ev.type
+        if t == pygame.KEYDOWN or t == pygame.KEYUP:
+            m = {
+                pygame.K_UP: UP, pygame.K_DOWN: DOWN, pygame.K_LEFT: LEFT, pygame.K_RIGHT: RIGHT,
+                pygame.K_RETURN: A, pygame.K_KP_ENTER: A, pygame.K_SPACE: A, pygame.K_z: A,
+                pygame.K_ESCAPE: B, pygame.K_BACKSPACE: B, pygame.K_x: B,
+                pygame.K_q: LB, pygame.K_e: RB, pygame.K_PAGEUP: LB, pygame.K_PAGEDOWN: RB,
+                pygame.K_TAB: RB, pygame.K_F1: START, pygame.K_s: START,
+            }.get(ev.key)
+            if m:
+                self._press(m, out) if t == pygame.KEYDOWN else self._release(m)
+            return
+        if hasattr(pygame, "CONTROLLERBUTTONDOWN") and t in (pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLERBUTTONUP):
+            m = {
+                pygame.CONTROLLER_BUTTON_A: A, pygame.CONTROLLER_BUTTON_B: B,
+                pygame.CONTROLLER_BUTTON_X: X, pygame.CONTROLLER_BUTTON_Y: Y,
+                pygame.CONTROLLER_BUTTON_LEFTSHOULDER: LB, pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: RB,
+                pygame.CONTROLLER_BUTTON_START: START, pygame.CONTROLLER_BUTTON_GUIDE: START,
+                pygame.CONTROLLER_BUTTON_BACK: START,
+                pygame.CONTROLLER_BUTTON_DPAD_UP: UP, pygame.CONTROLLER_BUTTON_DPAD_DOWN: DOWN,
+                pygame.CONTROLLER_BUTTON_DPAD_LEFT: LEFT, pygame.CONTROLLER_BUTTON_DPAD_RIGHT: RIGHT,
+            }.get(ev.button)
+            if m:
+                self._press(m, out) if t == pygame.CONTROLLERBUTTONDOWN else self._release(m)
+            return
+        if hasattr(pygame, "CONTROLLERAXISMOTION") and t == pygame.CONTROLLERAXISMOTION:
+            v = ev.value / 32767.0
+            if ev.axis == pygame.CONTROLLER_AXIS_LEFTX:
+                self._axis(("c", ev.instance_id, "x"), v, LEFT, RIGHT, out)
+            elif ev.axis == pygame.CONTROLLER_AXIS_LEFTY:
+                self._axis(("c", ev.instance_id, "y"), v, UP, DOWN, out)
+            elif ev.axis in (pygame.CONTROLLER_AXIS_TRIGGERLEFT, pygame.CONTROLLER_AXIS_TRIGGERRIGHT):
+                self._axis(("c", ev.instance_id, ev.axis), v, None,
+                           LB if ev.axis == pygame.CONTROLLER_AXIS_TRIGGERLEFT else RB, out)
+            return
+        # Raw joysticks that SDL has no controller mapping for.
+        iid = getattr(ev, "instance_id", None)
+        if iid in self.controller_joy_ids:
+            return
+        if t == pygame.JOYHATMOTION:
+            hx, hy = ev.value
+            self._axis(("h", iid, "x"), hx, LEFT, RIGHT, out)
+            self._axis(("h", iid, "y"), -hy, UP, DOWN, out)
+        elif t == pygame.JOYAXISMOTION and ev.axis in (0, 1):
+            self._axis(("j", iid, ev.axis), ev.value, *((LEFT, RIGHT) if ev.axis == 0 else (UP, DOWN)), out)
+        elif t in (pygame.JOYBUTTONDOWN, pygame.JOYBUTTONUP):
+            m = {0: A, 1: B, 2: X, 3: Y, 4: LB, 5: RB, 6: START, 7: START, 9: START}.get(ev.button)
+            if m:
+                self._press(m, out) if t == pygame.JOYBUTTONDOWN else self._release(m)
+
+    def repeats(self, out):
+        now = time.monotonic()
+        for action, due in list(self.held.items()):
+            if now >= due:
+                out.append(action)
+                self.held[action] = now + self.REPEAT_RATE
+
+    def clear(self):
+        self.held.clear()
+        self.axis_state.clear()
+
+
+# ---------------------------------------------------------------- items ----
+class Item:
+    def __init__(self, rect, kind, data=None, scroll=True):
+        self.rect = pygame.Rect(rect)
+        self.kind = kind
+        self.data = data or {}
+        self.scroll = scroll
+        self.focus_t = 0.0
+
+
+def nav_pick(items, cur, direction):
+    """Spatial navigation: move to the nearest item in the pressed direction."""
+    if cur is None:
+        return 0 if items else None
+    c = items[cur].rect
+    cx, cy = c.center
+    best, best_score = None, None
+    for i, it in enumerate(items):
+        if i == cur:
+            continue
+        r = it.rect
+        x, y = r.center
+        if direction == RIGHT and r.left < c.right - 4:
+            continue
+        if direction == LEFT and r.right > c.left + 4:
+            continue
+        if direction == DOWN and r.top < c.bottom - 4:
+            continue
+        if direction == UP and r.bottom > c.top + 4:
+            continue
+        if direction in (LEFT, RIGHT):
+            along = abs(x - cx)
+            overlap = min(r.bottom, c.bottom) - max(r.top, c.top)
+            across = 0 if overlap > 0 else abs(y - cy)
+        else:
+            along = abs(y - cy)
+            overlap = min(r.right, c.right) - max(r.left, c.left)
+            across = 0 if overlap > 0 else abs(x - cx)
+            along += abs(x - cx) * 0.15
+        score = along + across * 2.5
+        if best_score is None or score < best_score:
+            best, best_score = i, score
+    return cur if best is None else best
+
+
+# ------------------------------------------------------------------ app ----
+class App(SystemMixin):
+    TABS = ["Home", "Library", "Settings"]
+
+    def __init__(self):
+        pygame.display.init()
+        pygame.font.init()
+        self.fonts = Fonts()
+        self.input = Input()
+        self.store = Store()
+        self.screen = None
+        self.window = None
+        self.open_display()
+        self.bg = self.make_background()
+        self.art_cache = {}
+        self.tab = 0
+        self.lib_filter = None
+        self.focus = {0: 0, 1: 0, 2: 0}
+        self.scroll = 0.0
+        self.scroll_target = 0.0
+        self.modal = None
+        self.toast = None
+        self.games = []
+        self.mount_sig = None
+        self.last_poll = 0
+        self.dirty = True
+        self.tab_anim = 1.0
+        self.tasks = []
+        self.installed = True
+        self.update_available = False
+        self.setup = None
+        self.rescan()
+        self.system_init()
+
+    # ---- setup ------------------------------------------------------------
+    def open_display(self):
+        """Fullscreen at the screen's own resolution; the GPU scales our
+        1280x720 canvas to fit (letterboxed if the screen isn't 16:9)."""
+        windowed = os.environ.get("EMBER_WINDOWED") == "1"
+        if windowed:
+            self.window = Window("EMBER", size=(W, H))
+        else:
+            info = pygame.display.get_desktop_sizes()[0] if hasattr(pygame.display, "get_desktop_sizes") else (W, H)
+            self.window = Window("EMBER", size=info, fullscreen_desktop=True)
+        try:
+            self.renderer = Renderer(self.window, accelerated=1, vsync=True)
+        except Exception:  # no GPU acceleration: fall back to software
+            self.renderer = Renderer(self.window, accelerated=-1)
+        self.renderer.logical_size = (W, H)
+        self.texture = Texture(self.renderer, (W, H), streaming=True)
+        if self.screen is None:
+            self.screen = pygame.Surface((W, H))
+        pygame.mouse.set_visible(False)
+
+    def close_display(self):
+        self.texture = None
+        self.renderer = None
+        if self.window is not None:
+            self.window.destroy()
+        self.window = None
+
+    def present(self):
+        self.texture.update(self.screen)
+        self.renderer.draw_color = (0, 0, 0, 255)
+        self.renderer.clear()
+        self.renderer.blit(self.texture)
+        self.renderer.present()
+
+    def make_background(self):
+        bg = pygame.Surface((W, H))
+        for y in range(H):
+            pygame.draw.line(bg, mix(BG_TOP, BG_BOTTOM, y / H), (0, y), (W, y))
+        # Soft ember glow in the bottom-left corner.
+        glow = pygame.Surface((W, H), pygame.SRCALPHA)
+        for r in range(520, 0, -8):
+            a = int(26 * (1 - r / 520) ** 1.6)
+            pygame.draw.circle(glow, (*EMBER, a), (60, H + 80), r)
+        bg.blit(glow, (0, 0))
+        return bg
+
+    def rescan(self, announce=False):
+        self.mount_sig = mounts_signature()
+        before = len(self.games)
+        self.games = scan_games()
+        self.by_path = {g["path"]: g for g in self.games}
+        self.store.load(self.games)
+        self.build()
+        if announce or (self.games and len(self.games) != before and before):
+            n = len(self.games)
+            self.show_toast(f"{n} game{'s' if n != 1 else ''} found")
+        self.dirty = True
+
+    def show_toast(self, text):
+        self.toast = [text, time.monotonic() + 2.6]
+        self.dirty = True
+
+    # ---- layout -----------------------------------------------------------
+    def build(self):
+        self.pages = {0: self.build_home(), 1: self.build_library(), 2: self.build_settings()}
+        for k, items in self.pages.items():
+            if items:
+                self.focus[k] = min(self.focus.get(k, 0), len(items) - 1)
+
+    def recent_games(self):
+        return [self.by_path[r["path"]] for r in self.store.recent if r["path"] in self.by_path]
+
+    def count(self, key):
+        return sum(1 for g in self.games if g["system"] == key)
+
+    def build_home(self):
+        items = []
+        recent = self.recent_games()
+        if recent:
+            items.append(Item((60, 112, 560, 315), "hero", {"game": recent[0]}))
+        else:
+            items.append(Item((60, 112, 560, 315), "welcome"))
+        tw, th = 285, 152
+        for i, s in enumerate(SYSTEMS):
+            x = 640 + (i % 2) * (tw + 10)
+            y = 112 + (i // 2) * (th + 11)
+            items.append(Item((x, y, tw, th), "system", {"system": s[0]}))
+        row_y, rw, rh = 490, 220, 168
+        items.append(Item((60, row_y, rw, rh), "allgames"))
+        for i, g in enumerate(recent[1:5] if recent else []):
+            items.append(Item((60 + (i + 1) * (rw + 15), row_y, rw, rh), "game", {"game": g}))
+        return items
+
+    def library_games(self):
+        if self.lib_filter is None:
+            return self.games
+        return [g for g in self.games if g["system"] == self.lib_filter]
+
+    def build_library(self):
+        items = []
+        x = 60
+        for key in [None] + [s[0] for s in SYSTEMS]:
+            label = "All" if key is None else SYS[key][1]
+            n = len(self.games) if key is None else self.count(key)
+            w = self.fonts.get(20, "SemiBold").size(f"{label}  {n}")[0] + 44
+            items.append(Item((x, 104, w, 44), "chip", {"filter": key, "label": label, "n": n}))
+            x += w + 10
+        cols, gw, gh, gap = 5, 220, 158, 15
+        for i, g in enumerate(self.library_games()):
+            r, c = divmod(i, cols)
+            items.append(Item((60 + c * (gw + gap), 172 + r * (gh + gap), gw, gh), "game", {"game": g}))
+        return items
+
+    def build_settings(self):
+        upd_sub = "New version available!" if self.update_available else "Get the latest EMBER"
+        entries = [
+            ("network", "Network", "Wi-Fi and wired"),
+            ("update", "System update", upd_sub),
+            ("ra", "RetroArch", "Video, audio, controls"),
+            ("help", "Adding games", "Folders and BIOS files"),
+            ("rescan", "Rescan games", "Find new games"),
+            ("info", "System info", "Drives and version"),
+            ("reboot", "Restart", "Restart the console"),
+            ("poweroff", "Power off", "Shut down the console"),
+        ]
+        items = []
+        for i, (key, title, sub) in enumerate(entries):
+            r, c = divmod(i, 4)
+            items.append(Item((60 + c * 293, 112 + r * 196, 277, 180), "setting",
+                              {"key": key, "title": title, "sub": sub}))
+        return items
+
+    # ---- actions ----------------------------------------------------------
+    def items(self):
+        return self.pages[self.tab]
+
+    def current(self):
+        items = self.items()
+        if not items:
+            return None
+        return items[min(self.focus[self.tab], len(items) - 1)]
+
+    def switch_tab(self, d):
+        self.tab = (self.tab + d) % len(self.TABS)
+        self.scroll = self.scroll_target = 0.0
+        self.tab_anim = 0.0
+        self.ensure_visible()
+
+    def activate(self, it):
+        k = it.kind
+        if k in ("hero", "game"):
+            self.launch(it.data["game"])
+        elif k == "welcome":
+            self.show_help()
+        elif k == "system":
+            self.lib_filter = it.data["system"]
+            self.build()
+            self.tab, self.tab_anim = 1, 0.0
+            self.focus[1] = 5 if self.library_games() else 1 + [s[0] for s in SYSTEMS].index(self.lib_filter)
+            self.scroll = self.scroll_target = 0.0
+        elif k == "allgames":
+            self.lib_filter = None
+            self.build()
+            self.tab, self.tab_anim = 1, 0.0
+            self.focus[1] = 5 if self.games else 0
+            self.scroll = self.scroll_target = 0.0
+        elif k == "chip":
+            self.lib_filter = it.data["filter"]
+            idx = self.focus[1]
+            self.build()
+            self.focus[1] = idx
+        elif k == "setting":
+            key = it.data["key"]
+            if key == "ra":
+                self.run_external(["retroarch", "--config", RA_CONFIG, "--menu"])
+            elif key == "help":
+                self.show_help()
+            elif key == "rescan":
+                self.rescan(announce=True)
+            elif key == "info":
+                self.show_info()
+            elif key == "network":
+                self.open_network()
+            elif key == "update":
+                self.open_update()
+            elif key in ("reboot", "poweroff"):
+                self.confirm_power(key)
+
+    def back(self):
+        if self.tab == 1 and self.focus[1] >= 6:
+            self.focus[1] = 0
+            self.ensure_visible()
+        elif self.tab != 0:
+            self.tab, self.tab_anim = 0, 0.0
+            self.scroll = self.scroll_target = 0.0
+
+    def power_menu(self):
+        self.modal = {
+            "title": "Power",
+            "lines": [],
+            "options": [("Restart", "reboot"), ("Power off", "poweroff"), ("Cancel", None)],
+            "sel": 0,
+        }
+
+    def confirm_power(self, key):
+        word = "Restart" if key == "reboot" else "Power off"
+        self.modal = {"title": f"{word} EMBER?", "lines": [],
+                      "options": [(word, key), ("Cancel", None)], "sel": 0}
+
+    def show_help(self):
+        self.modal = {
+            "title": "Adding games",
+            "lines": [
+                "Put games on a USB drive (or a partition on this PC) in a folder called roms:",
+                "",
+                "    roms/nes     roms/snes     roms/gba     roms/psx",
+                "",
+                "PS1 games need a BIOS file (e.g. scph5501.bin) in a folder called bios",
+                "on the same drive. Plug the drive in and EMBER finds it automatically.",
+                "Saves are written to a saves folder on that drive.",
+                "",
+                "In a game: Start + Select quits back here.  Hold Select opens the game menu.",
+            ],
+            "options": [("OK", None)], "sel": 0, "wide": True,
+        }
+
+    def show_info(self):
+        drives = [r for r in mounted_roots() if r != HOME]
+        lines = [f"EMBER OS {VERSION}  ·  {len(self.games)} games"]
+        lines.append("")
+        lines.append("Emulators:")
+        for key, label, _s, _f, _e, core, _c in SYSTEMS:
+            ok = find_core(core) is not None
+            lines.append(f"    {label:<6}{core.replace('_libretro.so', ''):<16}{'ready' if ok else 'not installed'}")
+        lines.append("")
+        lines.append("Drives: " + (", ".join(os.path.basename(d) for d in drives) if drives else "none found"))
+        self.modal = {"title": "System info", "lines": lines, "options": [("OK", None)], "sel": 0, "wide": True}
+
+    def modal_choice(self, value):
+        self.modal = None
+        if callable(value):
+            value()
+            return
+        if value in ("reboot", "poweroff"):
+            self.draw_message("Restarting…" if value == "reboot" else "Shutting down…")
+            subprocess.call(["sudo", "-n", "/usr/bin/systemctl", value])
+
+    def sync_bios(self, game):
+        dest = os.path.join(HOME, "bios")
+        os.makedirs(dest, exist_ok=True)
+        for root in [game["root"]] + mounted_roots():
+            for name in ("bios", "BIOS", "ember/bios", "system"):
+                src = os.path.join(root, name)
+                if not os.path.isdir(src):
+                    continue
+                for fn in os.listdir(src):
+                    s, d = os.path.join(src, fn), os.path.join(dest, fn)
+                    if os.path.isfile(s) and not os.path.exists(d):
+                        try:
+                            os.symlink(s, d)
+                        except OSError:
+                            pass
+
+    def launch(self, game):
+        key = game["system"]
+        core = find_core(SYS[key][5])
+        if not core:
+            self.modal = {"title": f"{SYS[key][1]} emulator missing",
+                          "lines": [f"The {SYS[key][5].replace('_libretro.so', '')} core is not installed on this build."],
+                          "options": [("OK", None)], "sel": 0}
+            return
+        if key == "psx" and not any(f.lower().startswith("scph") for f in self.bios_files(game)):
+            self.show_toast("No PS1 BIOS found: the game may not start")
+        self.sync_bios(game)
+        root = game["root"]
+        save_base = os.path.join(root, "saves") if (root != HOME and writable(root)) else os.path.join(HOME, "saves")
+        append = os.path.join(LOCAL_DATA, "launch.cfg")
+        os.makedirs(LOCAL_DATA, exist_ok=True)
+        with open(append, "w") as f:
+            f.write(f'savefile_directory = "{os.path.join(save_base, key)}"\n')
+            f.write(f'savestate_directory = "{os.path.join(save_base, key, "states")}"\n')
+            f.write(f'system_directory = "{os.path.join(HOME, "bios")}"\n')
+        for d in (os.path.join(save_base, key, "states"),):
+            try:
+                os.makedirs(d, exist_ok=True)
+            except OSError:
+                pass
+        self.store.played(game)
+        self.build()
+        self.focus[0] = 0
+        self.run_external(["retroarch", "--config", RA_CONFIG, "--appendconfig", append,
+                           "-f", "-L", core, game["path"]], title=game["title"])
+
+    def bios_files(self, game):
+        out = []
+        for root in [game["root"], HOME]:
+            for name in ("bios", "BIOS", "ember/bios", "system"):
+                d = os.path.join(root, name)
+                if os.path.isdir(d):
+                    out += os.listdir(d)
+        return out
+
+    def run_external(self, cmd, title=None):
+        self.draw_message(f"Starting {title}…" if title else "Opening RetroArch…")
+        pygame.time.wait(250)
+        self.close_display()
+        pygame.display.quit()  # free the GPU and screen for the emulator
+        try:
+            log = open(os.path.join(LOCAL_DATA, "retroarch.log"), "w")
+            subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT)
+            log.close()
+        except OSError as e:
+            print("launch failed:", e, file=sys.stderr)
+        pygame.display.init()
+        self.open_display()
+        self.input.refresh()
+        pygame.event.clear()
+        self.input.clear()
+        self.rescan()
+        self.dirty = True
+
+    # ---- loop -------------------------------------------------------------
+    def ensure_visible(self):
+        if self.tab != 1:
+            self.scroll_target = 0
+            return
+        it = self.current()
+        if not it:
+            return
+        top, bottom = 160, H - 52
+        if it.rect.top - self.scroll_target < top:
+            self.scroll_target = max(0, it.rect.top - top) if it.kind != "chip" else 0
+        elif it.rect.bottom - self.scroll_target > bottom:
+            self.scroll_target = it.rect.bottom - bottom
+
+    def on_action(self, a):
+        self.dirty = True
+        if self.system_action(a):
+            return
+        if self.modal:
+            m = self.modal
+            if a in (UP, LEFT):
+                m["sel"] = (m["sel"] - 1) % len(m["options"])
+            elif a in (DOWN, RIGHT):
+                m["sel"] = (m["sel"] + 1) % len(m["options"])
+            elif a == A:
+                self.modal_choice(m["options"][m["sel"]][1])
+            elif a in (B, START):
+                self.modal = None
+            return
+        if a in DIRS:
+            items = self.items()
+            if items:
+                self.focus[self.tab] = nav_pick(items, self.focus[self.tab], a)
+                self.ensure_visible()
+        elif a == A:
+            it = self.current()
+            if it:
+                self.activate(it)
+        elif a == B:
+            self.back()
+        elif a == LB:
+            self.switch_tab(-1)
+        elif a == RB:
+            self.switch_tab(1)
+        elif a == START:
+            self.power_menu()
+
+    def run(self):
+        clock = pygame.time.Clock()
+        last_minute = None
+        while True:
+            actions = []
+            for ev in pygame.event.get():
+                if ev.type == pygame.QUIT:
+                    return
+                if ev.type in (getattr(pygame, "CONTROLLERDEVICEADDED", -1), pygame.JOYDEVICEADDED,
+                               getattr(pygame, "CONTROLLERDEVICEREMOVED", -1), pygame.JOYDEVICEREMOVED):
+                    self.input.refresh()
+                    self.dirty = True
+                    continue
+                if self.system_event(ev):
+                    self.dirty = True
+                    continue
+                self.input.handle(ev, actions)
+            self.input.repeats(actions)
+            self.poll_tasks()
+            for a in actions:
+                self.on_action(a)
+
+            now = time.monotonic()
+            if now - self.last_poll > 2.0:
+                self.last_poll = now
+                if mounts_signature() != self.mount_sig:
+                    self.rescan(announce=True)
+            minute = time.strftime("%H:%M")
+            if minute != last_minute:
+                last_minute = minute
+                self.dirty = True
+            if self.toast and now > self.toast[1]:
+                self.toast = None
+                self.dirty = True
+
+            animating = self.animate() or self.system_animating()
+            if self.dirty or animating:
+                self.draw()
+                self.present()
+                self.dirty = False
+                clock.tick(60)
+            else:
+                clock.tick(20)  # idle: poll input without burning CPU
+
+    def animate(self):
+        moving = False
+        cur = self.current()
+        for it in self.items():
+            target = 1.0 if (it is cur and not self.modal) else 0.0
+            if abs(it.focus_t - target) > 0.01:
+                it.focus_t = lerp(it.focus_t, target, 0.3)
+                moving = True
+            else:
+                it.focus_t = target
+        if abs(self.scroll - self.scroll_target) > 0.5:
+            self.scroll = lerp(self.scroll, self.scroll_target, 0.25)
+            moving = True
+        else:
+            self.scroll = self.scroll_target
+        if self.tab_anim < 1.0:
+            self.tab_anim = min(1.0, self.tab_anim + 0.12)
+            moving = True
+        return moving
+
+    # ---- drawing ----------------------------------------------------------
+    def text(self, surf, txt, pos, size, color=TEXT, weight="Regular", anchor="topleft"):
+        img = self.fonts.render(txt, size, color, weight)
+        r = img.get_rect(**{anchor: pos})
+        surf.blit(img, r)
+        return r
+
+    def draw_message(self, msg):
+        if not pygame.display.get_init() or self.window is None:
+            return
+        self.screen.blit(self.bg, (0, 0))
+        self.draw_logo(self.screen, (W // 2 - 70, H // 2 - 60))
+        self.text(self.screen, msg, (W // 2, H // 2 + 20), 26, TEXT_DIM, "Medium", "midtop")
+        self.present()
+
+    def draw_logo(self, surf, pos, size=34):
+        x, y = pos
+        # Flame mark: two stacked rounded diamonds.
+        pts = [(x + 11, y), (x + 22, y + 16), (x + 11, y + 34), (x, y + 16)]
+        pygame.draw.polygon(surf, EMBER, pts)
+        pygame.draw.polygon(surf, EMBER_HOT, [(x + 11, y + 12), (x + 17, y + 22), (x + 11, y + 32), (x + 5, y + 22)])
+        self.text(surf, "EMBER", (x + 32, y + 17), size, TEXT, "ExtraBold", "midleft")
+
+    def draw(self):
+        s = self.screen
+        s.blit(self.bg, (0, 0))
+        if self.setup:
+            self.draw_setup(s)
+            if self.modal and not self.draw_system_modal(s, self.modal):
+                self.draw_modal(s, self.modal)
+            if self.toast:
+                self.draw_toast(s, self.toast[0])
+            return
+        self.draw_topbar(s)
+        ease = 1 - (1 - self.tab_anim) ** 3
+        page = pygame.Surface((W, H), pygame.SRCALPHA) if ease < 1 else s
+        dx = int((1 - ease) * 40)
+        items = self.items()
+        if self.tab == 0:
+            self.text(page, "Recently played" if self.recent_games() else "Library", (60 + dx, 452), 20, TEXT_DIM, "SemiBold")
+        if self.tab == 1 and not self.library_games():
+            self.text(page, "No games here yet", (W // 2, 330), 30, TEXT, "Bold", "midtop")
+            self.text(page, "Settings  ›  Adding games shows where to put them.", (W // 2, 374), 20, TEXT_DIM, "Regular", "midtop")
+        cur = self.current()
+        for it in items:
+            if it is not cur:
+                self.draw_item(page, it, dx)
+        if cur:
+            self.draw_item(page, cur, dx)
+        if page is not s:
+            page.set_alpha(int(255 * ease))
+            s.blit(page, (0, 0))
+        self.draw_hints(s)
+        if self.toast:
+            self.draw_toast(s, self.toast[0])
+        if self.modal and not self.draw_system_modal(s, self.modal):
+            self.draw_modal(s, self.modal)
+
+    def draw_topbar(self, s):
+        self.draw_logo(s, (60, 24))
+        x = 260
+        for i, name in enumerate(self.TABS):
+            active = i == self.tab
+            r = self.text(s, name, (x, 41), 22, TEXT if active else TEXT_FAINT, "Bold" if active else "SemiBold", "midleft")
+            if active:
+                pygame.draw.rect(s, EMBER, (r.left, r.bottom + 6, r.width, 3), border_radius=2)
+            x = r.right + 36
+        self.text(s, time.strftime("%H:%M"), (W - 60, 41), 22, TEXT, "SemiBold", "midright")
+        n = self.input.pad_count
+        cx = W - 160
+        col = TEXT if n else TEXT_FAINT
+        pygame.draw.rect(s, col, (cx - 16, 33, 32, 17), 2, border_radius=8)
+        pygame.draw.circle(s, col, (cx - 7, 41), 2)
+        pygame.draw.circle(s, col, (cx + 7, 41), 2)
+        if n > 1:
+            self.text(s, str(n), (cx + 22, 41), 16, col, "SemiBold", "midleft")
+
+    def draw_hints(self, s):
+        hints = [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs"), ("Start", "Power")]
+        x = 60
+        y = H - 34
+        for btn, label in hints:
+            f = self.fonts.get(15, "Bold")
+            bw = f.size(btn)[0] + 14
+            pygame.draw.rect(s, PANEL_HI, (x, y - 11, bw, 22), border_radius=11)
+            self.text(s, btn, (x + bw // 2, y), 15, TEXT, "Bold", "center")
+            r = self.text(s, label, (x + bw + 8, y), 16, TEXT_DIM, "Medium", "midleft")
+            x = r.right + 26
+
+    def item_rect(self, it, dx):
+        r = it.rect.move(dx, -int(self.scroll) if (self.tab == 1 and it.scroll) else 0)
+        grow = it.focus_t * 0.045
+        return r.inflate(int(r.width * grow), int(r.height * grow))
+
+    def draw_focus(self, s, r, t, radius=14):
+        if t <= 0.01:
+            return
+        glow = pygame.Surface((r.width + 40, r.height + 40), pygame.SRCALPHA)
+        for i in range(10, 0, -2):
+            pygame.draw.rect(glow, (*EMBER, int(10 * t * (11 - i) / 10)), (20 - i * 2, 20 - i * 2, r.width + i * 4, r.height + i * 4), border_radius=radius + i * 2)
+        s.blit(glow, (r.left - 20, r.top - 20))
+        pygame.draw.rect(s, mix(PANEL, EMBER, t), r.inflate(8, 8), 4, border_radius=radius + 4)
+
+    def draw_item(self, s, it, dx):
+        r = self.item_rect(it, dx)
+        if r.bottom < 60 or r.top > H:
+            return
+        if self.tab == 1 and it.scroll and it.kind == "game" and r.top < 158:
+            return  # hide grid rows scrolled under the filter chips
+        t = it.focus_t
+        k = it.kind
+        if k == "chip":
+            active = it.data["filter"] == self.lib_filter
+            col = EMBER if active else mix(PANEL, PANEL_HI, t)
+            pygame.draw.rect(s, col, r, border_radius=r.height // 2)
+            if t > 0.01:
+                ring = TEXT if active else mix(PANEL, EMBER, t)
+                pygame.draw.rect(s, ring, r.inflate(6, 6) if active else r, 3, border_radius=r.height // 2 + 3)
+            label = f"{it.data['label']}  {it.data['n']}"
+            self.text(s, label, r.center, 20, (25, 20, 18) if active else TEXT, "SemiBold", "center")
+            return
+        self.draw_focus(s, r, t)
+        if k in ("hero", "game"):
+            g = it.data["game"]
+            s.blit(self.game_art(g, r.size, hero=(k == "hero")), r)
+            if k == "hero":
+                self.text(s, "CONTINUE", (r.left + 28, r.bottom - 112), 16, EMBER_HOT, "Bold")
+                self.text(s, fit_text(self.fonts.get(36, "ExtraBold"), g["title"], r.width - 56), (r.left + 28, r.bottom - 90), 36, TEXT, "ExtraBold")
+                self.text(s, SYS[g["system"]][1], (r.left + 28, r.bottom - 42), 18, TEXT_DIM, "SemiBold")
+        elif k == "welcome":
+            self.draw_panel(s, r, (60, 40, 32), (34, 30, 30))
+            self.draw_logo(s, (r.left + 32, r.top + 34), 30)
+            self.text(s, "Welcome to EMBER", (r.left + 32, r.bottom - 120), 34, TEXT, "ExtraBold")
+            self.text(s, "Plug in a drive with a roms folder to get started.", (r.left + 32, r.bottom - 72), 18, TEXT_DIM)
+            self.text(s, "Press A to see how", (r.left + 32, r.bottom - 44), 18, EMBER_HOT, "SemiBold")
+        elif k == "system":
+            key = it.data["system"]
+            _k, label, sub, _f, _e, core, col = SYS[key]
+            self.draw_panel(s, r, mix(col, (0, 0, 0), 0.15), mix(col, (0, 0, 0), 0.55))
+            self.draw_system_glyph(s, key, r)
+            self.text(s, label, (r.left + 22, r.top + 18), 34, TEXT, "ExtraBold")
+            n = self.count(key)
+            line = f"{n} game{'s' if n != 1 else ''}" if find_core(core) else "Emulator missing"
+            self.text(s, line, (r.left + 22, r.bottom - 38), 18, (235, 228, 222), "SemiBold")
+        elif k == "allgames":
+            self.draw_panel(s, r, PANEL_HI, PANEL)
+            self.draw_grid_glyph(s, (r.left + 24, r.top + 24))
+            self.text(s, "All games", (r.left + 22, r.bottom - 66), 24, TEXT, "Bold")
+            self.text(s, f"{len(self.games)} in library", (r.left + 22, r.bottom - 36), 17, TEXT_DIM, "Medium")
+        elif k == "setting":
+            key = it.data["key"]
+            danger = key in ("poweroff", "reboot")
+            self.draw_panel(s, r, PANEL_HI if not danger else (62, 42, 38), PANEL)
+            self.draw_setting_glyph(s, key, (r.left + 28, r.top + 28))
+            self.text(s, it.data["title"], (r.left + 26, r.bottom - 72), 24, TEXT, "Bold")
+            sub_col = EMBER_HOT if (key == "update" and self.update_available) else TEXT_DIM
+            self.text(s, fit_text(self.fonts.get(16, "Medium"), it.data["sub"], r.width - 40),
+                      (r.left + 26, r.bottom - 40), 16, sub_col, "Medium")
+            if key == "update" and self.update_available:
+                pygame.draw.circle(s, EMBER, (r.right - 26, r.top + 26), 8)
+
+    def draw_panel(self, s, r, top, bottom, radius=14):
+        key = ("panel", r.size, top, bottom, radius)
+        surf = self.art_cache.get(key)
+        if surf is None:
+            surf = pygame.Surface(r.size, pygame.SRCALPHA)
+            grad = pygame.Surface(r.size)
+            for y in range(r.height):
+                pygame.draw.line(grad, mix(top, bottom, y / max(1, r.height)), (0, y), (r.width, y))
+            mask = pygame.Surface(r.size, pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, *r.size), border_radius=radius)
+            surf.blit(grad, (0, 0))
+            surf.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            self.art_cache[key] = surf
+        s.blit(surf, r)
+
+    def game_art(self, g, size, hero=False):
+        key = ("game", g["path"], size, hero)
+        surf = self.art_cache.get(key)
+        if surf is not None:
+            return surf
+        w, h = size
+        col = SYS[g["system"]][6]
+        base = pygame.Surface(size)
+        cover = None
+        if g.get("cover"):
+            try:
+                cover = pygame.image.load(g["cover"]).convert(self.screen)
+            except pygame.error:
+                cover = None
+        if cover:
+            cw, ch = cover.get_size()
+            scale = max(w / cw, h / ch)
+            img = pygame.transform.smoothscale(cover, (int(cw * scale) + 1, int(ch * scale) + 1))
+            base.blit(img, ((w - img.get_width()) // 2, (h - img.get_height()) // 2))
+        else:
+            top, bottom = mix(col, (0, 0, 0), 0.25), mix(col, (8, 6, 6), 0.78)
+            for y in range(h):
+                pygame.draw.line(base, mix(top, bottom, y / h), (0, y), (w, y))
+            # Big faded initial as simple generated art.
+            initial = (g["title"][:1] or "?").upper()
+            big = self.fonts.render(initial, int(h * (0.9 if hero else 0.8)), mix(col, (255, 255, 255), 0.25), "Black")
+            big.set_alpha(70)
+            base.blit(big, big.get_rect(midright=(w + int(h * 0.05), h // 2 - (20 if hero else 6))))
+        # Bottom shade for legible text.
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        start = int(h * (0.35 if hero else 0.45))
+        for y in range(start, h):
+            a = int(215 * ((y - start) / (h - start)) ** 1.3)
+            pygame.draw.line(shade, (10, 8, 8, a), (0, y), (w, y))
+        base.blit(shade, (0, 0))
+        if not hero:
+            f = self.fonts.get(18, "Bold")
+            lines = wrap(f, g["title"], w - 28, 2)
+            y = h - 16 - 22 * len(lines) - 18
+            for ln in lines:
+                base.blit(self.fonts.render(ln, 18, TEXT, "Bold"), (14, y))
+                y += 22
+            base.blit(self.fonts.render(SYS[g["system"]][1], 14, mix(col, (255, 255, 255), 0.55), "Bold"), (14, h - 30))
+        out = pygame.Surface(size, pygame.SRCALPHA)
+        out.blit(base, (0, 0))
+        mask = pygame.Surface(size, pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=14)
+        out.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        if len(self.art_cache) > 400:
+            self.art_cache.clear()
+        self.art_cache[key] = out
+        return out
+
+    # Simple vector glyphs (no image assets needed).
+    def draw_system_glyph(self, s, key, r):
+        c = (255, 255, 255, 40)
+        g = pygame.Surface((130, 100), pygame.SRCALPHA)
+        if key == "nes":
+            pygame.draw.rect(g, c, (5, 20, 120, 56), border_radius=8)
+            pygame.draw.rect(g, (0, 0, 0, 0), (18, 38, 20, 6))
+            pygame.draw.rect(g, (0, 0, 0, 0), (25, 31, 6, 20))
+            pygame.draw.circle(g, (0, 0, 0, 0), (95, 48), 7)
+            pygame.draw.circle(g, (0, 0, 0, 0), (112, 48), 7)
+        elif key == "snes":
+            pygame.draw.rect(g, c, (5, 22, 120, 54), border_radius=27)
+            for i, (cx, cy) in enumerate([(92, 49), (104, 37), (104, 61), (116, 49)]):
+                pygame.draw.circle(g, (0, 0, 0, 0), (cx, cy), 6)
+            pygame.draw.rect(g, (0, 0, 0, 0), (20, 46, 22, 6))
+            pygame.draw.rect(g, (0, 0, 0, 0), (28, 38, 6, 22))
+        elif key == "gba":
+            pygame.draw.rect(g, c, (5, 20, 120, 62), border_radius=24)
+            pygame.draw.rect(g, (0, 0, 0, 0), (38, 30, 54, 40), border_radius=4)
+        else:
+            pygame.draw.circle(g, c, (65, 50), 44)
+            pygame.draw.circle(g, (0, 0, 0, 0), (65, 50), 10)
+        s.blit(g, (r.right - 140, r.top + (r.height - 100) // 2))
+
+    def draw_grid_glyph(self, s, pos):
+        x, y = pos
+        for i in range(4):
+            pygame.draw.rect(s, EMBER if i == 0 else TEXT_DIM, (x + (i % 2) * 22, y + (i // 2) * 22, 18, 18), border_radius=4)
+
+    def draw_setting_glyph(self, s, key, pos):
+        x, y = pos
+        col = EMBER
+        if key == "ra":
+            for i, h in enumerate((10, 22, 14)):
+                pygame.draw.line(s, TEXT_DIM, (x + 4 + i * 14, y), (x + 4 + i * 14, y + 36), 3)
+                pygame.draw.circle(s, col, (x + 4 + i * 14, y + h), 6)
+        elif key == "help":
+            pygame.draw.rect(s, col, (x, y + 8, 40, 28), border_radius=4)
+            pygame.draw.rect(s, col, (x, y + 2, 18, 10), border_radius=3)
+        elif key == "rescan":
+            pygame.draw.arc(s, col, (x, y, 38, 38), 0.5, 5.6, 4)
+            pygame.draw.polygon(s, col, [(x + 34, y + 2), (x + 40, y + 14), (x + 28, y + 14)])
+        elif key == "info":
+            pygame.draw.circle(s, col, (x + 19, y + 19), 19, 4)
+            pygame.draw.rect(s, col, (x + 17, y + 16, 5, 13))
+            pygame.draw.circle(s, col, (x + 19, y + 10), 3)
+        elif key == "reboot":
+            pygame.draw.arc(s, col, (x, y, 38, 38), 1.0, 6.0, 4)
+            pygame.draw.polygon(s, col, [(x + 26, y - 2), (x + 36, y + 6), (x + 24, y + 11)])
+        elif key == "network":
+            for i in range(3):
+                pygame.draw.arc(s, col, (x + 19 - 6 - i * 8, y + 26 - 6 - i * 8, 12 + i * 16, 12 + i * 16), 0.75, 2.4, 4)
+            pygame.draw.circle(s, col, (x + 19, y + 30), 4)
+        elif key == "update":
+            pygame.draw.line(s, col, (x + 19, y), (x + 19, y + 26), 4)
+            pygame.draw.polygon(s, col, [(x + 8, y + 18), (x + 30, y + 18), (x + 19, y + 30)])
+            pygame.draw.line(s, col, (x + 2, y + 36), (x + 36, y + 36), 4)
+        elif key == "poweroff":
+            pygame.draw.arc(s, col, (x, y + 2, 38, 38), 2.1, 7.3, 4)
+            pygame.draw.line(s, col, (x + 19, y - 2), (x + 19, y + 18), 4)
+
+    def draw_toast(self, s, text):
+        f = self.fonts.get(18, "SemiBold")
+        w = f.size(text)[0] + 48
+        r = pygame.Rect(0, 0, w, 46)
+        r.midtop = (W // 2, 86)
+        pygame.draw.rect(s, (48, 42, 40), r, border_radius=23)
+        pygame.draw.rect(s, EMBER, r, 2, border_radius=23)
+        self.text(s, text, r.center, 18, TEXT, "SemiBold", "center")
+
+    def draw_modal(self, s, m):
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 170))
+        s.blit(shade, (0, 0))
+        wide = m.get("wide")
+        pw = 820 if wide else 520
+        lines = m["lines"]
+        ph = 110 + len(lines) * 28 + len(m["options"]) * 58 + 20
+        r = pygame.Rect(0, 0, pw, ph)
+        r.center = (W // 2, H // 2)
+        pygame.draw.rect(s, (36, 33, 33), r, border_radius=18)
+        pygame.draw.rect(s, (64, 58, 56), r, 2, border_radius=18)
+        self.text(s, m["title"], (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
+        y = r.top + 84
+        for ln in lines:
+            self.text(s, ln, (r.left + 36, y), 18, TEXT_DIM, "Medium")
+            y += 28
+        y += 14
+        for i, (label, _v) in enumerate(m["options"]):
+            o = pygame.Rect(r.left + 30, y, pw - 60, 48)
+            sel = i == m["sel"]
+            hot = (226, 74, 58) if m.get("danger") == i else EMBER
+            pygame.draw.rect(s, hot if sel else PANEL_HI, o, border_radius=12)
+            self.text(s, label, (o.left + 20, o.centery), 20, (25, 20, 18) if sel else TEXT, "Bold", "midleft")
+            y += 58
+
+
+def main():
+    os.makedirs(LOCAL_DATA, exist_ok=True)
+    App().run()
+
+
+if __name__ == "__main__":
+    main()

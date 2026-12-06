@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""EMBER OS over-the-air updates (A/B system images).
+
+    ember-update status      JSON: installed?, slot, version, rolled back?
+    ember-update check       JSON: is a newer version available?
+    ember-update apply       download it into the unused slot ("PROGRESS n msg" lines)
+    ember-update mark-good   the running version booted fine: keep it
+    ember-update ack         clear the "rolled back" notice
+
+The update server holds manifest.json, manifest.sig and the files the manifest
+lists. manifest.sig is an Ed25519 signature checked against
+/etc/ember/update.pub, and every file is checked against the manifest's SHA-256,
+so a tampered or broken download is never booted.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+MEDIUM = "/run/live/medium"
+GRUBENV = os.path.join(MEDIUM, "boot/grub/grubenv")
+CONF = "/etc/ember/update.conf"
+PUBKEY = "/etc/ember/update.pub"
+FILES = ("filesystem.squashfs", "vmlinuz", "initrd.img")
+UA = "EMBER-OS-updater"
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def progress(pct, msg):
+    print(f"PROGRESS {int(pct)} {msg}", flush=True)
+
+
+def fail(msg):
+    print(f"ERROR {msg}", flush=True)
+    sys.exit(1)
+
+
+def cmdline():
+    try:
+        return open("/proc/cmdline").read().split()
+    except OSError:
+        return []
+
+
+def installed():
+    return "ember.installed=1" in cmdline()
+
+
+def current_slot():
+    for a in cmdline():
+        if a.startswith("ember.slot="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def local_version():
+    try:
+        v, b = open("/etc/ember-version").read().split()[:2]
+        return v, int(b)
+    except (OSError, ValueError):
+        return "unknown", 0
+
+
+def edition():
+    """"base" = the small installer system: it must download the full EMBER."""
+    try:
+        return open("/etc/ember-edition").read().strip() or "full"
+    except OSError:
+        return "full"
+
+
+def is_newer(m, have):
+    build = int(m.get("build", 0))
+    # The base system takes the full one even at the same build number.
+    return build > have or (edition() == "base" and build >= have and m.get("edition", "full") == "full")
+
+
+def update_url():
+    url = ""
+    try:
+        for line in open(CONF):
+            line = line.strip()
+            if line.startswith("URL="):
+                url = line[4:].strip().strip('"')
+    except OSError:
+        pass
+    if url and not url.endswith("/"):
+        url += "/"
+    return url
+
+
+def grubenv():
+    env = {}
+    try:
+        res = subprocess.run(["grub-editenv", GRUBENV, "list"], capture_output=True, text=True, check=True)
+        for line in res.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                env[k] = v
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return env
+
+
+def remount_rw():
+    subprocess.run(["mount", "-o", "remount,rw", MEDIUM], check=True)
+
+
+def set_env(**kv):
+    remount_rw()
+    subprocess.run(["grub-editenv", GRUBENV, "set"] + [f"{k}={v}" for k, v in kv.items()], check=True)
+
+
+def fetch(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def get_manifest():
+    base = update_url()
+    if not base:
+        raise RuntimeError("no update server is set up for this build")
+    if not base.startswith("https://") and not os.path.exists("/etc/ember/allow-http-updates"):
+        raise RuntimeError("update server must use https")
+    with fetch(base + "manifest.json") as r:
+        raw = r.read(1_000_000)
+    with fetch(base + "manifest.sig") as r:
+        sig = r.read(4096)
+    with tempfile.TemporaryDirectory() as d:
+        mp, sp = os.path.join(d, "m"), os.path.join(d, "s")
+        open(mp, "wb").write(raw)
+        open(sp, "wb").write(sig)
+        ok = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", PUBKEY,
+                             "-rawin", "-in", mp, "-sigfile", sp], capture_output=True)
+    if ok.returncode != 0:
+        raise RuntimeError("update signature is not valid")
+    m = json.loads(raw)
+    for name in FILES:
+        f = m["files"][name]
+        if not isinstance(f.get("size"), int) or len(f.get("sha256", "")) != 64:
+            raise RuntimeError("update manifest is malformed")
+        for part in f.get("parts") or [{"path": name, "size": f["size"], "sha256": f["sha256"]}]:
+            path = str(part.get("path", ""))
+            if not path or path.startswith("/") or ".." in path.split("/") or "://" in path:
+                raise RuntimeError("update manifest is malformed")
+    return base, m
+
+
+def cmd_status():
+    v, b = local_version()
+    env = grubenv() if installed() else {}
+    out({"installed": installed(), "slot": current_slot(), "version": v, "build": b, "edition": edition(),
+         "rolledback": env.get("rolledback") == "1", "pending": env.get("pending") == "1",
+         "configured": bool(update_url())})
+
+
+def cmd_check():
+    v, b = local_version()
+    if not installed():
+        return out({"available": False, "error": "updates work once EMBER is installed"})
+    try:
+        _, m = get_manifest()
+    except Exception as e:  # network, signature or format problem
+        return out({"available": False, "error": str(e)[:200], "version": v, "build": b,
+                    "edition": edition(), "required": edition() == "base"})
+    size = sum(m["files"][n]["size"] for n in FILES)
+    avail = is_newer(m, b)
+    out({"available": avail, "required": avail and (edition() == "base" or bool(m.get("required"))),
+         "edition": edition(), "version": v, "build": b,
+         "new_version": str(m.get("version", "?")), "new_build": int(m.get("build", 0)),
+         "notes": str(m.get("notes", ""))[:500], "size": size})
+
+
+def cmd_apply():
+    if os.geteuid() != 0:
+        fail("must run as root")
+    if not installed():
+        fail("updates work once EMBER is installed")
+    cur = current_slot()
+    if cur not in ("a", "b"):
+        fail("can't tell which system slot is running")
+    target = "b" if cur == "a" else "a"
+    progress(1, "Checking for the update")
+    try:
+        base, m = get_manifest()
+    except Exception as e:
+        fail(str(e)[:200])
+    _, have = local_version()
+    if not is_newer(m, have):
+        fail("already up to date")
+    total = sum(m["files"][n]["size"] for n in FILES)
+    remount_rw()
+    tdir = os.path.join(MEDIUM, "images", target)
+    shutil.rmtree(tdir, ignore_errors=True)
+    os.makedirs(tdir)
+    if shutil.disk_usage(tdir).free < total + 50 * 1024 * 1024:
+        fail("not enough space on the EMBER partition")
+    done = 0
+    for name in FILES:
+        info = m["files"][name]
+        # Big files come in chunks (some hosts cap file size): fetch each, check
+        # it, append it; then check the whole file.
+        parts = info.get("parts") or [{"path": name, "size": info["size"], "sha256": info["sha256"]}]
+        out_path = os.path.join(tdir, name + ".part")
+        whole = hashlib.sha256()
+        try:
+            with open(out_path, "wb") as f:
+                for part in parts:
+                    h = hashlib.sha256()
+                    got = 0
+                    for attempt in range(3):
+                        try:
+                            start = f.tell()
+                            with fetch(base + part["path"], timeout=60) as r:
+                                while True:
+                                    chunk = r.read(1 << 20)
+                                    if not chunk:
+                                        break
+                                    f.write(chunk)
+                                    h.update(chunk)
+                                    got += len(chunk)
+                                    progress(2 + (done + got) * 90 / max(total, 1),
+                                             f"Downloading {(done + got) // 1048576} of {total // 1048576} MB")
+                            break
+                        except OSError:
+                            if attempt == 2:
+                                raise
+                            f.seek(start)
+                            f.truncate()
+                            h, got = hashlib.sha256(), 0
+                    if got != part["size"] or h.hexdigest() != part["sha256"]:
+                        raise ValueError(f"{part['path']} is damaged (checksum mismatch)")
+                    done += got
+                f.flush()
+                os.fsync(f.fileno())
+            with open(out_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    whole.update(chunk)
+        except Exception as e:
+            shutil.rmtree(tdir, ignore_errors=True)
+            fail(f"download failed: {str(e)[:150]}")
+        if whole.hexdigest() != info["sha256"] or os.path.getsize(out_path) != info["size"]:
+            shutil.rmtree(tdir, ignore_errors=True)
+            fail(f"{name} is damaged (checksum mismatch)")
+        os.rename(out_path, os.path.join(tdir, name))
+    with open(os.path.join(tdir, "version"), "w") as f:
+        f.write(f"{m.get('version', '?')} {m.get('build', 0)}\n")
+    os.sync()
+    progress(95, "Installing")
+    # Boot the new slot next time, once. If it never reaches the dashboard, GRUB goes back.
+    set_env(slot=target, prev=cur, pending=1, tries=1, rolledback=0)
+    os.sync()
+    progress(100, "Ready: restart to finish")
+    print("DONE", flush=True)
+
+
+def cmd_mark_good():
+    if not installed():
+        return
+    env = grubenv()
+    if env.get("pending") == "1" and env.get("slot") == current_slot():
+        set_env(pending=0, tries=0)
+
+
+def cmd_ack():
+    if installed() and grubenv().get("rolledback") == "1":
+        set_env(rolledback=0)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    {"status": cmd_status, "check": cmd_check, "apply": cmd_apply,
+     "mark-good": cmd_mark_good, "ack": cmd_ack}.get(cmd, cmd_status)()
+
+
+if __name__ == "__main__":
+    main()

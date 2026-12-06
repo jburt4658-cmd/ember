@@ -1,0 +1,14 @@
+[Unit]
+Description=EMBER persistent home folder
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+Before=getty@tty1.service ember-automount.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ember-home
+
+[Install]
+WantedBy=multi-user.target

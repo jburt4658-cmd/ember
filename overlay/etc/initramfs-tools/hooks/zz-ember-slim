@@ -1,0 +1,17 @@
+#!/bin/sh
+# Keep the boot ramdisk small: GPU drivers (and their ~100 MB of firmware) load
+# a moment later from the main system instead. The splash uses the firmware
+# framebuffer (simpledrm) until then.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+for d in amdgpu i915 radeon xe nvidia; do
+  rm -rf "${DESTDIR}/usr/lib/firmware/$d" "${DESTDIR}/lib/firmware/$d"
+done
+for d in amd i915 radeon nouveau xe; do
+  rm -rf "${DESTDIR}/usr/lib/modules/${version}/kernel/drivers/gpu/drm/$d" \
+         "${DESTDIR}/lib/modules/${version}/kernel/drivers/gpu/drm/$d"
+done
+depmod -b "${DESTDIR}" "${version}" 2>/dev/null || true
+exit 0

@@ -1,0 +1,334 @@
+#!/bin/bash
+# EMBER OS installer.
+#
+#   ember-install --plan                 decide what to do; prints one JSON line
+#   ember-install --install DISK MODE    MODE = whole | alongside | wipe
+#
+# Rules:
+#   * The target is the biggest internal drive (never the boot USB or other USB drives).
+#   * Empty drive               -> "whole":     EMBER takes the whole drive.
+#   * Drive already has an OS   -> "alongside": a new 5 GB partition in free space,
+#                                               existing partitions are not touched.
+#   * Not 5 GB of free space    -> "needs-wipe": the launcher asks before using "wipe".
+#   * EMBER already installed   -> "installed".
+#
+# Progress is printed as "PROGRESS <percent> <message>" for the launcher.
+#
+# Whole-drive layout (GPT, boots on legacy BIOS and UEFI):
+#   1 MiB BIOS boot | 256 MiB EFI (EMBER-EFI) | 5 GiB EMBER-SYS | rest EMBER-DATA
+# Alongside: one 5 GiB EMBER-SYS partition (plus 1 MiB BIOS boot on GPT legacy
+# systems); games and saves live in EMBER-SYS/home, and on the other drives.
+# EMBER-SYS holds images/a and images/b (A/B update slots) and the boot files.
+set -euo pipefail
+
+MEDIUM=/run/live/medium
+SYS_SIZE_MIB=5120
+NEED_BYTES=$(( (SYS_SIZE_MIB + 2) * 1024 * 1024 ))
+MIN_WHOLE_BYTES=$((8 * 1024 * 1024 * 1024))
+GPT_LINUX=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+GPT_ESP=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+GPT_BIOS=21686148-6449-6E6F-744E-656564454649
+GPT_MSR=E3C9E316-0B5C-4DB8-817D-F92DF00215AE
+
+progress() { echo "PROGRESS $1 $2"; }
+fail() { echo "ERROR $*"; exit 1; }
+efi_boot() { [ -d /sys/firmware/efi ]; }
+
+part() {  # part /dev/sda 3 -> /dev/sda3; part /dev/nvme0n1 3 -> /dev/nvme0n1p3
+  case "$1" in *[0-9]) echo "${1}p$2" ;; *) echo "$1$2" ;; esac
+}
+
+boot_disk() {  # the drive EMBER is running from
+  local src pk
+  src=$(findmnt -no SOURCE "$MEDIUM" 2>/dev/null || true)
+  [ -n "$src" ] || return 0
+  pk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+  if [ -n "$pk" ]; then echo "/dev/$pk"; else echo "$src"; fi
+}
+
+biggest_disk() {
+  local boot best="" best_size=0
+  boot=$(boot_disk)
+  while read -r name size type ro tran rm; do
+    [ "$type" = "disk" ] && [ "$ro" = "0" ] || continue
+    case "$name" in /dev/zram*|/dev/loop*|/dev/sr*|/dev/ram*|/dev/mmcblk*boot*) continue ;; esac
+    [ "$name" = "$boot" ] && continue
+    [ "$tran" = "usb" ] && continue
+    if [ "$size" -gt "$best_size" ]; then best=$name; best_size=$size; fi
+  done < <(lsblk -dbnpo NAME,SIZE,TYPE,RO,TRAN,RM)
+  echo "$best"
+}
+
+# Largest unpartitioned region: prints "start_sector sectors" in the drive's own sector size.
+largest_free() {
+  sfdisk -F "$1" 2>/dev/null | awk '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { if ($3 > best) { best = $3; start = $1 } }
+    END { if (best > 0) print start, best; else print 0, 0 }'
+}
+
+detect_os() {
+  local disk=$1 fs pt
+  if lsblk -lnpo PARTTYPE "$disk" | grep -qi "$GPT_MSR"; then echo "Windows"; return; fi
+  while read -r fs; do
+    case "$fs" in ntfs) echo "Windows"; return ;; esac
+  done < <(lsblk -lnpo FSTYPE "$disk")
+  while read -r fs; do
+    case "$fs" in ext4|ext3|btrfs|xfs|f2fs) echo "Linux"; return ;; esac
+  done < <(lsblk -lnpo FSTYPE "$disk")
+  echo "another system"
+}
+
+json_str() { printf '%s' "$1" | sed 's/["\\]//g'; }
+
+plan() {
+  local disk size model tran label pt nparts os free_start free_sectors free_bytes mode
+  if blkid -L EMBER-SYS >/dev/null 2>&1; then
+    disk=$(lsblk -no PKNAME "$(blkid -L EMBER-SYS)" | head -1)
+    printf '{"mode":"installed","disk":"/dev/%s"}\n' "$disk"
+    return
+  fi
+  disk=$(biggest_disk)
+  if [ -z "$disk" ]; then echo '{"mode":"none"}'; return; fi
+  size=$(lsblk -dbno SIZE "$disk")
+  model=$(json_str "$(lsblk -dno MODEL "$disk" | sed 's/[[:space:]]*$//')")
+  pt=$(lsblk -dno PTTYPE "$disk")
+  nparts=$(( $(lsblk -lnpo NAME "$disk" | wc -l) - 1 ))
+  read -r free_start free_sectors < <(largest_free "$disk")
+  free_bytes=$((free_sectors * $(blockdev --getss "$disk")))
+  os=""
+  if [ "$nparts" -eq 0 ]; then
+    if [ "$size" -ge "$MIN_WHOLE_BYTES" ]; then mode=whole; else mode=too-small; fi
+  else
+    os=$(detect_os "$disk")
+    mode=alongside
+    [ "$free_bytes" -ge "$NEED_BYTES" ] || mode=needs-wipe
+    # An MBR drive can hold only 4 primary partitions.
+    if [ "$pt" = "dos" ] && [ "$nparts" -ge 4 ]; then mode=needs-wipe; fi
+    if [ "$mode" = needs-wipe ] && [ "$size" -lt "$MIN_WHOLE_BYTES" ]; then mode=too-small; fi
+  fi
+  printf '{"mode":"%s","disk":"%s","size":%s,"model":"%s","os":"%s","free":%s,"pttype":"%s","efi":%s}\n' \
+    "$mode" "$disk" "$size" "${model:-Drive}" "$os" "$free_bytes" "${pt:-none}" "$(efi_boot && echo true || echo false)"
+}
+
+# ----------------------------------------------------------------------------
+TMP=""
+cleanup() {
+  [ -n "$TMP" ] || return 0
+  for m in "$TMP/efi" "$TMP/sys" "$TMP/data"; do mountpoint -q "$m" && umount "$m"; done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+wait_for() { for _ in $(seq 40); do [ -b "$1" ] && return 0; sleep 0.25; done; fail "partition $1 did not appear"; }
+
+unmount_disk() {
+  for p in $(lsblk -lnpo NAME "$1" | tail -n +2); do
+    umount "$p" 2>/dev/null || umount -l "$p" 2>/dev/null || true
+  done
+}
+
+copy_system() {  # copy_system <sys mount>
+  local sys=$1 total
+  mkdir -p "$sys/images/a" "$sys/images/b" "$sys/boot/grub"
+  total=$(stat -c %s "$MEDIUM/live/filesystem.squashfs")
+  dd if="$MEDIUM/live/filesystem.squashfs" of="$sys/images/a/filesystem.squashfs" bs=4M status=progress 2>&1 \
+    | tr '\r' '\n' | while read -r line; do
+        bytes=${line%% *}
+        case "$bytes" in ''|*[!0-9]*) continue ;; esac
+        progress $((15 + bytes * 65 / total)) "Copying system"
+      done
+  cp "$MEDIUM/live/vmlinuz" "$MEDIUM/live/initrd.img" "$sys/images/a/"
+  cp /etc/ember-version "$sys/images/a/version" 2>/dev/null || echo unknown > "$sys/images/a/version"
+  sync
+}
+
+seed_home() {  # seed_home <dir>: start the games/settings folder
+  local h=$1
+  mkdir -p "$h"
+  cp -a /etc/skel/. "$h/"
+  mkdir -p "$h/roms/nes" "$h/roms/snes" "$h/roms/gba" "$h/roms/psx" "$h/bios" "$h/saves"
+  if [ -d /home/ember/.config/retroarch ]; then
+    mkdir -p "$h/.config" && cp -a /home/ember/.config/retroarch "$h/.config/" 2>/dev/null || true
+  fi
+  chown -R 1000:1000 "$h"
+}
+
+# Boot menu entries for an OS that was already on the drive.
+write_os_entries() {  # write_os_entries <sys mount> <disk> <esp dev or "">
+  local sys=$1 disk=$2 esp=$3 out="$1/boot/grub/os-entries.cfg" uuid
+  : > "$out"
+  if [ -n "$esp" ]; then
+    mkdir -p "$TMP/chk"
+    if mount -o ro "$esp" "$TMP/chk" 2>/dev/null; then
+      if [ -f "$TMP/chk/EFI/Microsoft/Boot/bootmgfw.efi" ]; then
+        uuid=$(blkid -s UUID -o value "$esp")
+        cat >> "$out" <<EOF
+menuentry "Windows" {
+    insmod part_gpt
+    insmod fat
+    insmod chain
+    search --no-floppy --fs-uuid --set=root $uuid
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+}
+EOF
+      fi
+      umount "$TMP/chk"
+    fi
+  elif lsblk -lnpo FSTYPE "$disk" | grep -q ntfs; then
+    cat >> "$out" <<'EOF'
+menuentry "Windows" {
+    insmod part_msdos
+    insmod ntfs
+    insmod ntldr
+    search --no-floppy --file --set=root /bootmgr
+    ntldr /bootmgr
+}
+EOF
+  fi
+}
+
+install_grub() {  # install_grub <disk> <sys mount> <esp mount or ""> <shared-esp: yes|no>
+  local disk=$1 sys=$2 efi=$3 shared=$4 ok=0
+  if [ -n "$efi" ]; then
+    if [ "$shared" = yes ]; then
+      # Next to the existing OS's boot files, with its own boot entry (first in boot order).
+      grub-install --target=x86_64-efi --efi-directory="$efi" --boot-directory="$sys/boot" \
+        --bootloader-id=EMBER >/dev/null 2>&1 && ok=1
+      # Firmware that ignores boot entries uses the fallback path: only claim it if it's free.
+      [ -f "$efi/EFI/BOOT/BOOTX64.EFI" ] || grub-install --target=x86_64-efi --efi-directory="$efi" \
+        --boot-directory="$sys/boot" --removable --no-nvram >/dev/null 2>&1 || true
+    else
+      grub-install --target=x86_64-efi --efi-directory="$efi" --boot-directory="$sys/boot" \
+        --removable --no-nvram >/dev/null 2>&1 && ok=1
+      grub-install --target=x86_64-efi --efi-directory="$efi" --boot-directory="$sys/boot" \
+        --bootloader-id=EMBER >/dev/null 2>&1 || true
+    fi
+  fi
+  if ! efi_boot || [ "$shared" = no ]; then
+    grub-install --target=i386-pc --boot-directory="$sys/boot" "$disk" >/dev/null 2>&1 && ok=1 \
+      || echo "WARN legacy BIOS boot loader not installed"
+  fi
+  [ "$ok" = 1 ] || fail "boot loader install failed"
+  install -m644 /usr/share/ember/grub-installed.cfg "$sys/boot/grub/grub.cfg"
+  grub-editenv "$sys/boot/grub/grubenv" create
+  grub-editenv "$sys/boot/grub/grubenv" set slot=a prev=a pending=0 tries=0
+}
+
+install_whole() {  # erase DISK and give EMBER all of it
+  local disk=$1
+  progress 2 "Preparing drive"
+  unmount_disk "$disk"
+  wipefs -a -q "$disk"
+  progress 5 "Creating partitions"
+  sfdisk -q --wipe always --label gpt "$disk" <<EOF
+size=1MiB,   type=$GPT_BIOS, name="bios"
+size=256MiB, type=$GPT_ESP,  name="EMBER-EFI"
+size=${SYS_SIZE_MIB}MiB, type=$GPT_LINUX, name="EMBER-SYS"
+             type=$GPT_LINUX, name="EMBER-DATA"
+EOF
+  partprobe "$disk" 2>/dev/null || blockdev --rereadpt "$disk" 2>/dev/null || true
+  udevadm settle
+  wait_for "$(part "$disk" 2)"; wait_for "$(part "$disk" 3)"; wait_for "$(part "$disk" 4)"
+  progress 10 "Formatting"
+  mkfs.vfat -F 32 -n EMBER-EFI "$(part "$disk" 2)" >/dev/null
+  mkfs.ext4 -q -F -L EMBER-SYS "$(part "$disk" 3)"
+  mkfs.ext4 -q -F -L EMBER-DATA -m 0 "$(part "$disk" 4)"
+  udevadm settle
+  mkdir -p "$TMP/efi" "$TMP/sys" "$TMP/data"
+  mount "$(part "$disk" 2)" "$TMP/efi"
+  mount "$(part "$disk" 3)" "$TMP/sys"
+  mount "$(part "$disk" 4)" "$TMP/data"
+  progress 15 "Copying system"
+  copy_system "$TMP/sys"
+  progress 82 "Installing boot loader"
+  install_grub "$disk" "$TMP/sys" "$TMP/efi" no
+  : > "$TMP/sys/boot/grub/os-entries.cfg"
+  progress 92 "Setting up your data"
+  seed_home "$TMP/data"
+}
+
+install_alongside() {  # add a 5 GB EMBER partition, keep everything else
+  local disk=$1 pt before after newp start sectors esp="" ss mib
+  pt=$(lsblk -dno PTTYPE "$disk")
+  ss=$(blockdev --getss "$disk")       # 512 or 4096 bytes per sector
+  mib=$((1048576 / ss))                # sectors per MiB
+  progress 2 "Making room next to the existing system"
+  read -r start sectors < <(largest_free "$disk")
+  [ $((sectors * ss)) -ge "$NEED_BYTES" ] || fail "not enough free space"
+  # Align to 1 MiB.
+  start=$(( (start + mib - 1) / mib * mib ))
+  before=$(lsblk -lnpo NAME "$disk" | tail -n +2 | sort)
+  if [ "$pt" = "gpt" ]; then
+    if ! efi_boot && ! lsblk -lnpo PARTTYPE "$disk" | grep -qi "$GPT_BIOS"; then
+      printf 'start=%s, size=1MiB, type=%s, name="bios"\n' "$start" "$GPT_BIOS" \
+        | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
+      start=$((start + mib))
+    fi
+    printf 'start=%s, size=%sMiB, type=%s, name="EMBER-SYS"\n' "$start" "$SYS_SIZE_MIB" "$GPT_LINUX" \
+      | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
+  else
+    printf 'start=%s, size=%sMiB, type=83\n' "$start" "$SYS_SIZE_MIB" \
+      | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
+  fi
+  # Tell the kernel about the new partitions without disturbing mounted ones.
+  partx -a "$disk" 2>/dev/null || true
+  udevadm settle
+  after=$(lsblk -lnpo NAME "$disk" | tail -n +2 | sort)
+  newp=$(comm -13 <(echo "$before") <(echo "$after") | while read -r p; do
+           [ "$(lsblk -bdno SIZE "$p")" -ge $((SYS_SIZE_MIB * 1024 * 1024 - 1048576)) ] && echo "$p"; done | head -1)
+  [ -n "$newp" ] || fail "could not find the new partition (restart and try again)"
+  progress 10 "Formatting"
+  mkfs.ext4 -q -F -L EMBER-SYS "$newp"
+  udevadm settle
+  mkdir -p "$TMP/sys"
+  mount "$newp" "$TMP/sys"
+  progress 15 "Copying system"
+  copy_system "$TMP/sys"
+  progress 82 "Installing boot loader"
+  if efi_boot; then
+    esp=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk -v t="$GPT_ESP" 'tolower($2)==tolower(t){print $1; exit}')
+    [ -n "$esp" ] || fail "this PC boots in UEFI mode but the drive has no EFI partition"
+    mkdir -p "$TMP/efi"
+    umount "$esp" 2>/dev/null || true
+    mount "$esp" "$TMP/efi"
+    install_grub "$disk" "$TMP/sys" "$TMP/efi" yes
+    umount "$TMP/efi"
+  else
+    install_grub "$disk" "$TMP/sys" "" yes
+  fi
+  write_os_entries "$TMP/sys" "$disk" "$esp"
+  [ -s "$TMP/sys/boot/grub/os-entries.cfg" ] && grub-editenv "$TMP/sys/boot/grub/grubenv" set dualboot=1
+  progress 92 "Setting up your data"
+  seed_home "$TMP/sys/home"
+}
+
+# ----------------------------------------------------------------------------
+case "${1:-}" in
+  --plan) plan; exit 0 ;;
+  --install) ;;
+  *) echo "usage: ember-install --plan | --install DISK whole|alongside|wipe" >&2; exit 2 ;;
+esac
+
+DISK="${2:-}"; MODE="${3:-}"
+[ "$(id -u)" = 0 ] || fail "must run as root"
+[ -b "$DISK" ] || fail "no such drive: $DISK"
+[ "$(lsblk -dno TYPE "$DISK")" = "disk" ] || fail "$DISK is not a whole drive"
+[ "$DISK" != "$(boot_disk)" ] || fail "refusing to touch the drive EMBER is running from"
+for f in filesystem.squashfs vmlinuz initrd.img; do
+  [ -f "$MEDIUM/live/$f" ] || fail "can't find $f on the boot medium"
+done
+TMP=$(mktemp -d /run/ember-install.XXXX)
+
+case "$MODE" in
+  whole)
+    [ "$(( $(lsblk -lnpo NAME "$DISK" | wc -l) - 1 ))" -eq 0 ] || fail "drive is not empty (use wipe)"
+    install_whole "$DISK" ;;
+  wipe) install_whole "$DISK" ;;
+  alongside) install_alongside "$DISK" ;;
+  *) fail "unknown mode: $MODE" ;;
+esac
+
+progress 98 "Finishing"
+sync
+progress 100 "Done"
+echo "DONE"

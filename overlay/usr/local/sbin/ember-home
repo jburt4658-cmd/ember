@@ -1,0 +1,20 @@
+#!/bin/sh
+# Installed systems: put /home/ember on the drive so games, saves and settings persist.
+grep -qw ember.installed=1 /proc/cmdline || exit 0
+mountpoint -q /home/ember && exit 0
+data=$(blkid -L EMBER-DATA 2>/dev/null || true)
+if [ -n "$data" ]; then
+  mount -o noatime "$data" /home/ember
+else
+  # Alongside another OS: the home folder lives on the 5 GB EMBER partition.
+  mount -o remount,rw,noatime /run/live/medium
+  mkdir -p /run/live/medium/home
+  if [ ! -e /run/live/medium/home/.bash_profile ]; then
+    cp -a /etc/skel/. /run/live/medium/home/
+    chown -R 1000:1000 /run/live/medium/home
+  fi
+  mount --bind /run/live/medium/home /home/ember
+fi
+# Make sure the session start file exists (e.g. data drive seeded by an older version).
+[ -e /home/ember/.bash_profile ] || { cp -a /etc/skel/. /home/ember/; chown -R 1000:1000 /home/ember; }
+exit 0

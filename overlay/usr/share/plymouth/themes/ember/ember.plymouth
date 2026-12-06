@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=EMBER
+Description=EMBER OS boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/ember
+ScriptFile=/usr/share/plymouth/themes/ember/ember.script
