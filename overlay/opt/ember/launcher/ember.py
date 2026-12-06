@@ -530,6 +530,7 @@ class App(SystemMixin, StoreMixin):
         self.screen = None
         self.window = None
         self.open_display()
+        self.show_boot_frame()   # looks exactly like the boot splash while we load
         self.bg = self.make_background()
         self.art_cache = {}
         self.tab = 0
@@ -572,6 +573,27 @@ class App(SystemMixin, StoreMixin):
         if self.screen is None:
             self.screen = pygame.Surface((W, H))
         pygame.mouse.set_visible(False)
+
+    def show_boot_frame(self):
+        """Draw the boot splash (same logo, dots and colours as the Plymouth
+        theme) as the very first frame, so the hand-over is invisible."""
+        theme = "/usr/share/plymouth/themes/ember"
+        s = self.screen
+        top, bottom = (20, 19, 20), (30, 25, 23)   # the theme's background gradient
+        for y in range(H):
+            pygame.draw.line(s, mix(top, bottom, y / H), (0, y), (W, y))
+        try:
+            logo = pygame.image.load(os.path.join(theme, "logo.png"))
+            dot = pygame.image.load(os.path.join(theme, "dot.png"))
+            cx, cy = W // 2, H // 2
+            s.blit(logo, (cx - logo.get_width() // 2, cy - logo.get_height() // 2 - 30))
+            for i in range(3):
+                d = dot.copy()
+                d.set_alpha(int(255 * (0.5 + 0.25 * i)))
+                s.blit(d, (cx - 34 + i * 27, cy + 50))
+        except (pygame.error, FileNotFoundError):
+            pass
+        self.present()
 
     def close_display(self):
         self.texture = None

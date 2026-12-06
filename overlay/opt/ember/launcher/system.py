@@ -401,6 +401,32 @@ class SystemMixin:
             self.modal["scanning"] = True
             self.run_task(sudo("/usr/local/sbin/ember-net", "scan"), on_done=got_scan)
 
+    def network_details(self, d):
+        """Plain-language hardware summary when no networks show up."""
+        if not d:
+            return []
+        lines = ["Details:"]
+        ads = d.get("adapters", [])
+        if not ads:
+            lines.append("  No network adapters were detected.")
+        for a in ads:
+            kind = "Wi-Fi" if a["wifi"] else ("cable plugged in" if a["cable"] else "wired, no cable")
+            lines.append(f"  {a['name']}: {kind}, driver {a['driver']}, {a['state']}")
+        if not any(a["wifi"] for a in ads):
+            lines.append("  No Wi-Fi adapter is working (missing driver or firmware?).")
+        for r in d.get("rfkill", []):
+            if r["type"] == "wlan" and r["hard"]:
+                lines.append("  Wi-Fi is switched off by a hardware switch or key (try Fn + the Wi-Fi key).")
+            elif r["type"] == "wlan" and r["soft"]:
+                lines.append("  Wi-Fi is blocked (airplane mode).")
+        for nd in d.get("no_driver", [])[:2]:
+            lines.append(f"  A network device has no driver: {nd}")
+        for fw in d.get("firmware_errors", [])[:2]:
+            lines.append(f"  Firmware problem: {fw}")
+        if d.get("iwd") not in ("active", None):
+            lines.append(f"  The Wi-Fi service isn't running ({d.get('iwd')}).")
+        return lines
+
     def wifi_connect(self, net, password=""):
         m = self.modal = {"kind": "wifi", "title": "Network", "status": None, "networks": [], "sel": 0,
                           "scanning": True, "msg": f"Connecting to {net['ssid']}…"}
@@ -493,6 +519,11 @@ class SystemMixin:
                 pygame.draw.rect(s, col, (lx - 7, ly - 2, 14, 11), border_radius=2)
                 pygame.draw.arc(s, col, (lx - 5, ly - 10, 10, 14), 0, 3.14, 2)
             y += 60
+        if not nets and not m["scanning"]:
+            y = max(y, r.top + 170)
+            for ln in self.network_details(st.get("diag") or {}):
+                self.text(s, ln[:96], (r.left + 36, y), 16, TEXT_DIM, "Medium")
+                y += 24
         hints = "A Connect   X Forget   Y Scan again   B Close"
         self.text(s, hints, (r.left + 36, r.bottom - 40), 16, TEXT_FAINT, "SemiBold")
 

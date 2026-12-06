@@ -75,6 +75,49 @@ def wired_ifaces():
     return out_
 
 
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def diagnostics():
+    """What the hardware looks like from here, for the Network screen's
+    details panel (adapters, drivers, rfkill, missing firmware)."""
+    adapters = []
+    for name in sorted(os.listdir("/sys/class/net")):
+        base = f"/sys/class/net/{name}"
+        if name == "lo" or not os.path.exists(f"{base}/device"):
+            continue
+        driver = os.path.basename(os.path.realpath(f"{base}/device/driver")) if os.path.exists(f"{base}/device/driver") else "?"
+        adapters.append({"name": name, "wifi": os.path.exists(f"{base}/wireless") or os.path.exists(f"{base}/phy80211"),
+                         "driver": driver, "state": read(f"{base}/operstate", "?"), "cable": read(f"{base}/carrier") == "1"})
+    rfkill = []
+    for r in sorted(os.listdir("/sys/class/rfkill")) if os.path.isdir("/sys/class/rfkill") else []:
+        b = f"/sys/class/rfkill/{r}"
+        rfkill.append({"type": read(f"{b}/type"), "name": read(f"{b}/name"),
+                       "soft": read(f"{b}/soft") == "1", "hard": read(f"{b}/hard") == "1"})
+    # Network devices with no driver at all (the kernel has none for them).
+    nodriver = []
+    for dev in sorted(os.listdir("/sys/bus/pci/devices")) if os.path.isdir("/sys/bus/pci/devices") else []:
+        b = f"/sys/bus/pci/devices/{dev}"
+        if read(f"{b}/class").startswith("0x02") and not os.path.exists(f"{b}/driver"):
+            nodriver.append(f"PCI {read(f'{b}/vendor')}:{read(f'{b}/device')}")
+    missing_fw = []
+    try:
+        log = subprocess.run(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=10).stdout
+        for line in log.splitlines():
+            if "firmware" in line.lower() and ("failed" in line.lower() or "error" in line.lower()):
+                missing_fw.append(line.strip()[:120])
+    except Exception:
+        pass
+    iwd = subprocess.run(["systemctl", "is-active", "iwd"], capture_output=True, text=True).stdout.strip()
+    return {"adapters": adapters, "rfkill": rfkill, "no_driver": nodriver,
+            "firmware_errors": missing_fw[-6:], "iwd": iwd}
+
+
 def cmd_status():
     addrs = addresses()
     wired = [{"name": n, "cable": c, "ip": addrs.get(n)} for n, c in wired_ifaces()]
@@ -90,10 +133,43 @@ def cmd_status():
         dev = st.get(f"{IWD}.Device", {}).get("Name")
         wifi["ip"] = addrs.get(dev)
     online = any(w["ip"] for w in wired) or bool(wifi["ip"])
-    out({"wired": wired, "wifi": wifi, "online": online})
+    out({"wired": wired, "wifi": wifi, "online": online, "diag": diagnostics()})
+
+
+def power_on_wifi(objs):
+    """Turn the Wi-Fi card on if it's off (airplane mode, Fn key...)."""
+    for path, ifaces in objs.items():
+        dev = ifaces.get(f"{IWD}.Device")
+        if dev is not None and not dev.get("Powered", True):
+            try:
+                busctl("set-property", IWD, path, f"{IWD}.Device", "Powered", "b", "true")
+            except Exception:
+                pass
+            for _ in range(20):            # the Station appears once it's on
+                time.sleep(0.25)
+                if station(objects())[0]:
+                    break
+
+
+def scanning(spath):
+    try:
+        return bool(busctl("get-property", IWD, spath, f"{IWD}.Station", "Scanning")["data"])
+    except Exception:
+        return False
+
+
+def ordered(spath):
+    try:
+        return busctl("call", spath, f"{IWD}.Station", "GetOrderedNetworks")["data"][0]
+    except Exception:
+        return []
 
 
 def cmd_scan():
+    objs = objects()
+    if not objs:
+        return out({"error": "The Wi-Fi service isn't running", "networks": []})
+    power_on_wifi(objs)
     objs = objects()
     spath, _ = station(objs)
     if not spath:
@@ -101,21 +177,24 @@ def cmd_scan():
     try:
         busctl("call", spath, f"{IWD}.Station", "Scan")
     except Exception:
-        pass  # already scanning
-    for _ in range(16):
-        time.sleep(0.5)
-        try:
-            if not busctl("get-property", IWD, spath, f"{IWD}.Station", "Scanning")["data"]:
-                break
-        except Exception:
+        pass  # already scanning: wait for that one
+    # Wait for the scan to actually start, then to finish. (Checking only
+    # "is it scanning?" straight away can read the list before any results.)
+    for _ in range(12):
+        if scanning(spath):
             break
+        time.sleep(0.25)
+    for _ in range(60):
+        if not scanning(spath):
+            break
+        time.sleep(0.25)
+    found = ordered(spath)
+    if not found:
+        time.sleep(2)
+        found = ordered(spath)
     objs = objects()
-    try:
-        ordered = busctl("call", spath, f"{IWD}.Station", "GetOrderedNetworks")["data"][0]
-    except Exception:
-        ordered = []
     nets = []
-    for path, signal in ordered:
+    for path, signal in found:
         n = objs.get(path, {}).get(f"{IWD}.Network", {})
         if not n.get("Name"):
             continue

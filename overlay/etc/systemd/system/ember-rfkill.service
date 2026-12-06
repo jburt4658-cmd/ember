@@ -1,0 +1,11 @@
+[Unit]
+Description=EMBER: make sure Wi-Fi isn't soft-blocked (airplane mode)
+After=systemd-rfkill.service systemd-udev-settle.service
+Before=iwd.service systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for f in /sys/class/rfkill/rfkill*/soft; do [ -w "$f" ] && echo 0 > "$f"; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target
