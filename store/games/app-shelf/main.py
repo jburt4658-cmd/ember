@@ -249,6 +249,24 @@ class AppShelf:
             elif event.unicode and event.unicode.isprintable() and len(self.url_text) < 500:
                 self.url_text += event.unicode
 
+    def handle_keyboard(self):
+        """Keyboard navigation for PCs/keyboards; gamepad mappings still work."""
+        for event in pygame.event.get(pygame.KEYDOWN):
+            if event.key in (pygame.K_UP, pygame.K_w):
+                if self.apps:
+                    self.selected = (self.selected - 1) % len(self.apps)
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                if self.apps:
+                    self.selected = (self.selected + 1) % len(self.apps)
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                self.install()
+            elif event.key == pygame.K_u:
+                self.start_url_prompt()
+            elif event.key == pygame.K_r:
+                self.refresh()
+            elif event.key == pygame.K_b:
+                self.set_usb_root()
+
     def activate(self, key):
         actions = {"usb": self.set_usb_root,
                    "refresh": self.refresh, "install": self.install}
@@ -265,6 +283,7 @@ class AppShelf:
         if self.url_mode:
             self.handle_url_keys()
             return
+        self.handle_keyboard()
         for action in self.game.pressed():
             if action in ("down", "right") and self.apps:
                 self.selected = (self.selected + 1) % len(self.apps)
@@ -336,7 +355,7 @@ class AppShelf:
                 self.text(s, info["title"], (70, y + 8), 20)
                 self.text(s, f"{info['id']}  ·  v{info['version']}  ·  {info['runtime']}", (70, y + 33), 14, MUTED)
         self.game.text(self.message, (40, H - 52), 17, self.message_color, "Medium")
-        self.game.text("D-pad: select   A: copy   B: toggle root   URL: type with keyboard", (W - 40, H - 52), 15, MUTED, "Medium", "topright")
+        self.game.text("Arrows/W-S: select   Enter/Space: copy   U: URL   R: refresh   B: source", (W - 40, H - 52), 15, MUTED, "Medium", "topright")
 
     def run(self):
         while self.game.running():
