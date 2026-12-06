@@ -55,3 +55,5 @@ ca-certificates
 openssl
 efibootmgr
 iproute2
+# Bluetooth game controllers
+bluez

@@ -55,9 +55,14 @@ class Task:
         self.stdin_text = stdin_text
         threading.Thread(target=self._run, daemon=True).start()
 
+    def stop(self):
+        p = getattr(self, "proc", None)
+        if p and p.poll() is None:
+            p.terminate()
+
     def _run(self):
         try:
-            p = subprocess.Popen(self.cmd, stdin=subprocess.PIPE if self.stdin_text is not None else subprocess.DEVNULL,
+            p = self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE if self.stdin_text is not None else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
             if self.stdin_text is not None:
                 p.stdin.write(self.stdin_text + "\n")
@@ -167,7 +172,10 @@ class SystemMixin:
     def _after_status(self, rc, lines):
         st = last_json(lines)
         if st.get("edition") == "base":
-            self.start_required_update()
+            if self.setup_needed():
+                self.start_first_run(then=self.start_required_update)
+            else:
+                self.start_required_update()
             return
         if st.get("rolledback"):
             self.modal = {"title": "Update didn't start",
@@ -355,6 +363,9 @@ class SystemMixin:
 
     def draw_setup(self, s):
         st = self.setup
+        if st.get("firstrun") == "welcome":
+            self.draw_welcome(s)
+            return
         self.draw_logo(s, (W // 2 - 80, 150), 40)
         self.text(s, st["title"], (W // 2, 270), 40, TEXT, "ExtraBold", "midtop")
         self.text(s, st.get("sub", ""), (W // 2, 330), 22, TEXT_DIM, "Medium", "midtop")
@@ -793,6 +804,12 @@ class SystemMixin:
     def system_action(self, a):
         """Input for setup and the special screens; True if handled."""
         m = self.modal
+        if m and m.get("kind") == "pairing":
+            self.pairing_action(a)
+            return True
+        if self.setup and self.setup.get("firstrun") == "welcome" and a in (A, START):
+            self.setup["t0"] -= 10      # skip the welcome animation
+            return True
         if m and m.get("kind") == "wifi":
             self.wifi_action(a)
             return True
@@ -821,6 +838,9 @@ class SystemMixin:
 
     def draw_system_modal(self, s, m):
         kind = m.get("kind")
+        if kind == "pairing":
+            self.draw_pairing(s)
+            return True
         if kind == "wifi":
             self.draw_wifi(s, m)
         elif kind == "keyboard":
@@ -835,6 +855,8 @@ class SystemMixin:
 
     def system_animating(self):
         m = self.modal
+        if self.pairing_tick() or (self.setup and self.setup.get("firstrun") == "welcome"):
+            return True
         if self.setup and self.setup.get("pct") is None and not m:
             return True
         if m and m.get("kind") in ("keyboard",):

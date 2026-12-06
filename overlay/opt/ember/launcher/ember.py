@@ -21,6 +21,7 @@ from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from system import SystemMixin  # noqa: E402
 from store import StoreMixin  # noqa: E402
+from firstrun import FirstRunMixin  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -518,7 +519,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -728,7 +729,7 @@ class App(SystemMixin, StoreMixin):
             ("ra", "Retro settings", "RetroArch video, audio, controls") if retro_installed()
             else ("ra", "Retro", "Get it in the Store"),
             ("help", "Adding games", "Store, USB drives, BIOS files"),
-            ("rescan", "Rescan games", "Find new games"),
+            ("controllers", "Controllers", "Pair an Xbox controller"),
             ("info", "System info", "Drives and version"),
             ("reboot", "Restart", "Restart the console"),
             ("poweroff", "Power off", "Shut down the console"),
@@ -818,6 +819,8 @@ class App(SystemMixin, StoreMixin):
                 self.show_info()
             elif key == "network":
                 self.open_network()
+            elif key == "controllers":
+                self.open_pairing()
             elif key == "update":
                 self.open_update()
             elif key in ("reboot", "poweroff"):
@@ -1413,6 +1416,12 @@ class App(SystemMixin, StoreMixin):
         elif key == "reboot":
             pygame.draw.arc(s, col, (x, y, 38, 38), 1.0, 6.0, 4)
             pygame.draw.polygon(s, col, [(x + 26, y - 2), (x + 36, y + 6), (x + 24, y + 11)])
+        elif key == "controllers":
+            pygame.draw.rect(s, col, (x - 4, y + 8, 46, 26), border_radius=13)
+            pygame.draw.rect(s, (30, 26, 26), (x + 3, y + 18, 12, 4))
+            pygame.draw.rect(s, (30, 26, 26), (x + 7, y + 14, 4, 12))
+            pygame.draw.circle(s, (30, 26, 26), (x + 30, y + 17), 3)
+            pygame.draw.circle(s, (30, 26, 26), (x + 35, y + 23), 3)
         elif key == "network":
             for i in range(3):
                 pygame.draw.arc(s, col, (x + 19 - 6 - i * 8, y + 26 - 6 - i * 8, 12 + i * 16, 12 + i * 16), 0.75, 2.4, 4)

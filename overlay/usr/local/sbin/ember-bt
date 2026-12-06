@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""EMBER Bluetooth controller helper (BlueZ), for the launcher.
+
+    ember-bt status        JSON: adapter present/powered, paired controllers
+    ember-bt pair [SECS]   find the Xbox Wireless Controller with the strongest
+                           signal, then pair, trust and connect it.
+                           Prints "STATUS <state> <detail>" lines, then
+                           "DONE <name>" or "ERROR <message>".
+    ember-bt forget MAC    remove a paired controller
+
+Once trusted, a controller reconnects by itself whenever it's turned on.
+"""
+import json
+import subprocess
+import sys
+import time
+
+BLUEZ = "org.bluez"
+WANTED = ("xbox wireless controller", "xbox controller")
+
+
+def say(*parts):
+    print(" ".join(str(p) for p in parts), flush=True)
+
+
+def busctl(*args, timeout=15):
+    # busctl call SERVICE OBJECT INTERFACE METHOD: the service name comes first.
+    res = subprocess.run(["busctl", "--json=short", *args], capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "busctl failed")
+    return json.loads(res.stdout) if res.stdout.strip() else None
+
+
+def unwrap(v):
+    return v.get("data") if isinstance(v, dict) and "data" in v else v
+
+
+def objects():
+    try:
+        data = busctl("call", BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    except Exception:
+        return {}
+    return {path: {iface: {k: unwrap(v) for k, v in props.items()} for iface, props in ifaces.items()}
+            for path, ifaces in data["data"][0].items()}
+
+
+def adapter(objs):
+    for path, ifaces in objs.items():
+        if "org.bluez.Adapter1" in ifaces:
+            return path, ifaces["org.bluez.Adapter1"]
+    return None, None
+
+
+def is_controller(dev):
+    name = (dev.get("Name") or dev.get("Alias") or "").lower()
+    return any(w in name for w in WANTED)
+
+
+def controllers(objs):
+    out = []
+    for path, ifaces in objs.items():
+        d = ifaces.get("org.bluez.Device1")
+        if d and is_controller(d):
+            out.append({"path": path, "mac": d.get("Address"), "name": d.get("Name") or d.get("Alias"),
+                        "paired": bool(d.get("Paired")), "connected": bool(d.get("Connected")),
+                        "rssi": d.get("RSSI")})
+    return out
+
+
+def power_on(apath):
+    try:
+        busctl("set-property", BLUEZ, apath, "org.bluez.Adapter1", "Powered", "b", "true")
+    except Exception:
+        pass
+
+
+def bluetoothctl(*args, timeout=30):
+    """bluetoothctl registers a pairing agent for the duration of the command."""
+    res = subprocess.run(["bluetoothctl", "--timeout", str(timeout), *args],
+                         capture_output=True, text=True, timeout=timeout + 10)
+    return res.returncode, res.stdout + res.stderr
+
+
+def cmd_status():
+    objs = objects()
+    apath, a = adapter(objs)
+    out({"adapter": bool(apath), "powered": bool(a and a.get("Powered")),
+         "controllers": [c for c in controllers(objs) if c["paired"]]})
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def cmd_pair(seconds):
+    objs = objects()
+    apath, a = adapter(objs)
+    if not apath:
+        say("ERROR", "No Bluetooth adapter found")
+        return 1
+    if not a.get("Powered"):
+        power_on(apath)
+    say("STATUS searching Looking for controllers")
+    # Discovery runs in the background (with an agent) while we watch signal strengths.
+    scan = subprocess.Popen(["bluetoothctl", "--timeout", str(seconds + 5), "scan", "on"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    best, first_seen = None, None
+    end = time.time() + seconds
+    try:
+        while time.time() < end:
+            time.sleep(0.5)
+            found = [c for c in controllers(objects()) if c["rssi"] is not None and not c["connected"]]
+            if found:
+                top = max(found, key=lambda c: c["rssi"])
+                if best is None or top["mac"] != best["mac"]:
+                    say("STATUS found", top["name"], f"({top['rssi']} dBm)")
+                best = top
+                first_seen = first_seen or time.time()
+                # Give other controllers nearby a moment to show up, then take the strongest.
+                if time.time() - first_seen > 2.5:
+                    break
+    finally:
+        scan.terminate()
+        try:
+            busctl("call", BLUEZ, apath, "org.bluez.Adapter1", "StopDiscovery")
+        except Exception:
+            pass
+    if not best:
+        say("ERROR", "No controller found. Hold the pair button until the Xbox button flashes quickly")
+        return 1
+    mac = best["mac"]
+    say("STATUS pairing Pairing", best["name"])
+    if not best["paired"]:
+        rc, log = bluetoothctl("pair", mac, timeout=30)
+        if "Pairing successful" not in log and "AlreadyExists" not in log and "already" not in log.lower():
+            say("ERROR", "Pairing didn't finish: try again with the Xbox button flashing quickly")
+            return 1
+    bluetoothctl("trust", mac, timeout=5)
+    say("STATUS connecting Connecting")
+    for _ in range(3):
+        rc, log = bluetoothctl("connect", mac, timeout=20)
+        if any(c["mac"] == mac and c["connected"] for c in controllers(objects())):
+            say("DONE", best["name"])
+            return 0
+        time.sleep(1)
+    # Some controllers connect themselves a moment after pairing.
+    for _ in range(10):
+        time.sleep(1)
+        if any(c["mac"] == mac and c["connected"] for c in controllers(objects())):
+            say("DONE", best["name"])
+            return 0
+    say("ERROR", "Paired, but it didn't connect: press the Xbox button")
+    return 1
+
+
+def cmd_forget(mac):
+    objs = objects()
+    apath, _ = adapter(objs)
+    for c in controllers(objs):
+        if c["mac"] == mac and apath:
+            busctl("call", BLUEZ, apath, "org.bluez.Adapter1", "RemoveDevice", "o", c["path"])
+            print("DONE", flush=True)
+            return 0
+    print("ERROR not paired", flush=True)
+    return 1
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        cmd_status()
+    elif cmd == "pair":
+        sys.exit(cmd_pair(int(sys.argv[2]) if len(sys.argv) > 2 else 60))
+    elif cmd == "forget" and len(sys.argv) > 2:
+        sys.exit(cmd_forget(sys.argv[2]))
+    else:
+        print("usage: ember-bt status | pair [SECS] | forget MAC")
+
+
+if __name__ == "__main__":
+    main()

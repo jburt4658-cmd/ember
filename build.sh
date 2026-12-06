@@ -140,7 +140,7 @@ rm -f "$CHROOT/etc/ember/allow-http-updates"
 [ "${ALLOW_HTTP_UPDATES:-0}" = 1 ] && touch "$CHROOT/etc/ember/allow-http-updates"   # testing only
 
 # Networking: wired DHCP (networkd), Wi-Fi (iwd), DNS (resolved), clock (timesyncd).
-for u in systemd-networkd.service systemd-resolved.service iwd.service systemd-timesyncd.service; do
+for u in systemd-networkd.service systemd-resolved.service iwd.service systemd-timesyncd.service bluetooth.service; do
   inchroot systemctl enable "$u" >/dev/null 2>&1 || true
 done
 ln -sf /run/systemd/resolve/stub-resolv.conf "$CHROOT/etc/resolv.conf"
@@ -204,7 +204,7 @@ mksquashfs "$CHROOT" "$ISODIR/live/filesystem.squashfs" "${SQ_OPTS[@]}" -e "${SQ
      'usr/lib/x86_64-linux-gnu/libvpx*' 'usr/lib/x86_64-linux-gnu/libjxl*' 'usr/lib/x86_64-linux-gnu/libopencv*' \
      'usr/lib/firmware/amdgpu' 'usr/lib/firmware/i915' 'usr/lib/firmware/radeon' 'usr/lib/firmware/xe' \
      'usr/lib/firmware/nvidia' 'usr/lib/firmware/amdtee' 'usr/lib/firmware/qcom' \
-     'usr/lib/firmware/intel' 'usr/lib/firmware/cxgb4' \
+     'usr/lib/firmware/intel/vsc' 'usr/lib/firmware/intel/ipu' 'usr/lib/firmware/intel/avs' 'usr/lib/firmware/intel/sof*' 'usr/lib/firmware/cxgb4' \
      'usr/lib/firmware/mellanox' 'usr/lib/firmware/netronome' 'usr/lib/firmware/liquidio' 'usr/lib/firmware/qed' \
      'usr/lib/firmware/TAS*' 'usr/lib/firmware/cirrus' 'usr/lib/firmware/mediatek/mt8*' \
      'usr/lib/x86_64-linux-gnu/libQt5*' 'usr/lib/x86_64-linux-gnu/qt5' \
