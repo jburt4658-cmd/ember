@@ -1,0 +1,22 @@
+{
+ "id": "retro",
+ "kind": "app",
+ "title": "Retro",
+ "version": "1.0",
+ "author": "RetroArch, packaged for EMBER",
+ "genre": "Emulator",
+ "players": "1-4",
+ "description": "Play your NES, SNES, Game Boy Advance and PS1 games. Includes RetroArch and its emulators, set up for controllers. Put your games in a roms folder on a USB drive and they appear in the Library.",
+ "runtime": "exec",
+ "entry": "run.sh",
+ "systems": [
+  "nes",
+  "snes",
+  "gba",
+  "psx"
+ ],
+ "package": "retro-1.0.ember",
+ "size": 104768143,
+ "sha256": "585ba84956e6c766626795a0d1e60d7a930b67e61726a9bbda912bd80d7eee52",
+ "cover": "retro-1.0.png"
+}
