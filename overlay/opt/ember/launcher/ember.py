@@ -586,6 +586,12 @@ class App(SystemMixin, StoreMixin):
         self.renderer.clear()
         self.renderer.blit(self.texture)
         self.renderer.present()
+        if not getattr(self, "splash_closed", False):
+            # First frame is on screen: now the boot splash can go, and the
+            # (hidden) X background gets the dashboard colour for later.
+            self.splash_closed = True
+            subprocess.Popen("sudo -n /usr/bin/plymouth quit --retain-splash; xsetroot -solid '#141314'",
+                             shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def make_background(self):
         bg = pygame.Surface((W, H))

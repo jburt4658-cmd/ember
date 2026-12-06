@@ -80,6 +80,25 @@ inchroot apt-get purge -y --auto-remove mesa-vulkan-drivers >/dev/null 2>&1 || t
 find "$CHROOT/usr/share/fonts/truetype/noto" -type f ! -name NotoSans-Black.ttf -delete 2>/dev/null || true
 find "$CHROOT/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
 
+# Silent boot: GRUB's legacy-BIOS image prints "Welcome to GRUB!" before it
+# reads any config, so blank the message in its kernel image (installs copy it
+# from here; the ISO is built from the host's GRUB, patched the same way).
+blank_grub_welcome() {
+  python3 - "$@" <<'PYEOF2'
+import sys
+for path in sys.argv[1:]:
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        continue
+    msg = b"Welcome to GRUB!"
+    if msg in data:
+        open(path, "wb").write(data.replace(msg, b"\0" + msg[1:]))
+        print("  silenced GRUB welcome in", path)
+PYEOF2
+}
+blank_grub_welcome "$CHROOT"/usr/lib/grub/*/kernel.img /usr/lib/grub/*/kernel.img
+
 # RetroArch isn't part of the system any more (it's the Retro app). Remove it
 # from build chroots made before that change.
 inchroot apt-get purge -y --auto-remove 'retroarch*' 'libretro-*' >/dev/null 2>&1 || true
@@ -127,6 +146,11 @@ done
 ln -sf /run/systemd/resolve/stub-resolv.conf "$CHROOT/etc/resolv.conf"
 
 inchroot systemctl set-default multi-user.target
+# The splash isn't closed at the end of boot: the launcher closes it once the
+# dashboard is on screen (no black gap between them).
+for u in plymouth-quit.service plymouth-quit-wait.service; do
+  inchroot systemctl mask "$u" >/dev/null 2>&1 || true
+done
 for u in apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer \
          systemd-networkd-wait-online.service getty@tty2.service; do
   inchroot systemctl mask "$u" >/dev/null 2>&1 || true
