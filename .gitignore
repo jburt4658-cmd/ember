@@ -3,3 +3,5 @@
 /out
 *.key
 __pycache__/
+*.glb
+*.blend

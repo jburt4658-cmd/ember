@@ -1,6 +1,6 @@
 """Render the controller-pairing animation for EMBER's setup screens.
 
-    blender -b --python tools/render-controller.py -- assets-src/xbox-controller.glb OUTDIR [FRAMES]
+    blender -b --python tools/render-controller.py -- MODEL.glb OUTDIR [FRAMES]
 
 Writes OUTDIR/power_000.png..., OUTDIR/pair_000.png... (transparent PNGs) and
 OUTDIR/anim.json with the on-screen position of the Xbox button and the pair
