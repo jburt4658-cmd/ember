@@ -84,7 +84,7 @@ plan() {
   local disk size model tran label pt nparts os free_start free_sectors free_bytes mode
   if blkid -L EMBER-SYS >/dev/null 2>&1; then
     disk=$(lsblk -no PKNAME "$(blkid -L EMBER-SYS)" | head -1)
-    printf '{"mode":"installed","disk":"/dev/%s"}\n' "$disk"
+    printf '{"mode":"installed","disk":"/dev/%s","sys":"%s"}\n' "$disk" "$(blkid -L EMBER-SYS)"
     return
   fi
   disk=$(biggest_disk)
@@ -302,6 +302,25 @@ install_alongside() {  # add a 5 GB EMBER partition, keep everything else
   seed_home "$TMP/sys/home"
 }
 
+# Repair: put a fresh copy of the system on an existing EMBER partition.
+# Games, saves and settings (EMBER-DATA, or EMBER-SYS/home) are kept, and so is
+# the boot loader and any other OS on the drive.
+install_repair() {
+  local sys
+  sys=$(blkid -L EMBER-SYS) || fail "no EMBER installation found"
+  progress 3 "Preparing"
+  umount "$sys" 2>/dev/null || true
+  mkdir -p "$TMP/sys"
+  mount "$sys" "$TMP/sys"
+  rm -rf "$TMP/sys/images/a" "$TMP/sys/images/b"
+  progress 15 "Copying system"
+  copy_system "$TMP/sys"
+  progress 85 "Resetting the boot menu"
+  install -m644 /usr/share/ember/grub-installed.cfg "$TMP/sys/boot/grub/grub.cfg"
+  [ -f "$TMP/sys/boot/grub/grubenv" ] || grub-editenv "$TMP/sys/boot/grub/grubenv" create
+  grub-editenv "$TMP/sys/boot/grub/grubenv" set slot=a prev=a pending=0 tries=0 rolledback=0
+}
+
 # ----------------------------------------------------------------------------
 case "${1:-}" in
   --plan)
@@ -313,11 +332,19 @@ case "${1:-}" in
     echo "ERROR drive check failed: $(tail -n 3 /tmp/ember-plan.err | tr '\n' ' ')"
     exit 1 ;;
   --install) ;;
-  *) echo "usage: ember-install --plan | --install DISK whole|alongside|wipe" >&2; exit 2 ;;
+  *) echo "usage: ember-install --plan | --install DISK whole|alongside|wipe|repair" >&2; exit 2 ;;
 esac
 
 DISK="${2:-}"; MODE="${3:-}"
 [ "$(id -u)" = 0 ] || fail "must run as root"
+if [ "$MODE" = repair ]; then
+  for f in filesystem.squashfs vmlinuz initrd.img; do
+    [ -f "$MEDIUM/live/$f" ] || fail "can't find $f on the boot medium"
+  done
+  TMP=$(mktemp -d /run/ember-install.XXXX)
+  install_repair
+  progress 98 "Finishing"; sync; progress 100 "Done"; echo "DONE"; exit 0
+fi
 [ -b "$DISK" ] || fail "no such drive: $DISK"
 [ "$(lsblk -dno TYPE "$DISK")" = "disk" ] || fail "$DISK is not a whole drive"
 [ "$DISK" != "$(boot_disk)" ] || fail "refusing to touch the drive EMBER is running from"

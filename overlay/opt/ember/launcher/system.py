@@ -87,6 +87,15 @@ class Task:
                 return True
 
 
+def parse_progress(line, state):
+    """"PROGRESS 42 msg" sets the bar and message; "PROGRESS - msg" only the message."""
+    parts = line.split(" ", 2)
+    if len(parts) > 1 and parts[1].isdigit():
+        state["pct"] = int(parts[1])
+    if len(parts) > 2:
+        state["step"] = parts[2]
+
+
 def last_json(lines):
     for line in reversed(lines):
         line = line.strip()
@@ -134,7 +143,7 @@ class SystemMixin:
         return t
 
     def poll_tasks(self):
-        if not getattr(self, "tasks", None):
+        if not hasattr(self, "tasks"):
             return False
         busy = False
         for t in list(self.tasks):
@@ -146,6 +155,10 @@ class SystemMixin:
                 busy = True
             if len(t.lines) != seen:
                 self.dirty = True  # new progress to show
+        if getattr(self, "retry_at", None) and time.monotonic() > self.retry_at:
+            self.retry_at = None
+            if self.setup and self.setup.get("required") and not self.modal:
+                self.required_download()
         if self.installed and getattr(self, "auto_check_at", None) and time.monotonic() > self.auto_check_at:
             self.auto_check_at = time.monotonic() + 6 * 3600
             self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=self._after_auto_check)
@@ -206,13 +219,13 @@ class SystemMixin:
         self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=checked)
 
     def required_download(self):
-        self.setup.update(pct=0, step="Starting")
+        if any("ember-update" in " ".join(t.cmd) and "apply" in t.cmd for t in self.tasks):
+            return  # already downloading
+        self.setup.update(pct=self.setup.get("pct") or 0, step="Starting")
 
         def on_line(line):
             if line.startswith("PROGRESS "):
-                parts = line.split(" ", 2)
-                self.setup["pct"] = int(parts[1])
-                self.setup["step"] = parts[2] if len(parts) > 2 else ""
+                parse_progress(line, self.setup)
 
         def on_done(rc, lines):
             if rc == 0 and "DONE" in lines:
@@ -223,11 +236,18 @@ class SystemMixin:
                 self.power("reboot")
             else:
                 err = error_of(lines, "The download stopped.")
-                self.setup.update(title="Download failed", sub=err[:90], pct=None)
-                self.modal = {"title": "Download failed", "lines": [err[:90]],
+                tries = self.setup.get("auto_tries", 0)
+                if tries < 5 and "already" not in err and "space" not in err:
+                    # Downloads resume, so just carry on after a short pause.
+                    self.setup.update(auto_tries=tries + 1, step=f"Connection problem, trying again (attempt {tries + 2} of 6)")
+                    self.retry_at = time.monotonic() + 10
+                    return
+                self.setup.update(title="Download failed", sub=err[:90], pct=None, auto_tries=0)
+                self.modal = {"title": "Download failed",
+                              "lines": self.wrap_lines(err, 18, 560, 3) + ["", "Downloaded parts are kept: trying again carries on."],
                               "options": [("Try again", self.start_required_update),
                                           ("Choose Wi-Fi network", self.open_network)],
-                              "sel": 0, "locked": True}
+                              "sel": 0, "locked": True, "wide": True}
 
         self.run_task(sudo("/usr/local/sbin/ember-update", "apply"), on_line, on_done)
 
@@ -250,9 +270,12 @@ class SystemMixin:
         elif mode == "installed":
             self.setup.update(title="EMBER is already installed",
                               sub="Remove the USB stick and restart to start EMBER.")
-            self.modal = {"title": "EMBER is installed", "lines": ["Remove the USB stick, then restart."],
+            self.modal = {"title": "EMBER is installed", "lines": ["Remove the USB stick, then restart.", "",
+                          "If EMBER won't start or update, Repair puts a fresh copy of the system",
+                          "on this PC. Your games, saves and settings are kept."],
                           "options": [("Restart", lambda: self.power("reboot")),
-                                      ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
+                                      ("Repair EMBER", lambda: self.confirm_repair(plan)),
+                                      ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True, "wide": True}
         else:
             why = {"none": "No internal drive was found to install EMBER on.",
                    "too-small": "The drive is too small: EMBER needs at least 8 GB."}.get(mode, error_of(lines, "Couldn't read the drives: " + " ".join(l for l in lines if l.strip())[-160:]))
@@ -260,6 +283,14 @@ class SystemMixin:
             self.modal = {"title": "Can't install EMBER", "lines": self.wrap_lines(why, 18, 560, 5),
                           "options": [("Try again", self.start_setup),
                                       ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
+
+    def confirm_repair(self, plan):
+        self.modal = {"title": "Repair EMBER?",
+                      "lines": ["The EMBER system on this PC is replaced with the one on this USB stick.",
+                                "Games, saves and settings are kept. Other systems on the drive aren't touched."],
+                      "options": [("Cancel", lambda: self._after_plan(0, [json.dumps(plan)])),
+                                  ("Repair", lambda: self.begin_install(plan.get("disk", ""), "repair"))],
+                      "sel": 0, "wide": True, "locked": True}
 
     def ask_wipe(self, plan):
         os_name = plan.get("os") or "another system"
@@ -291,17 +322,17 @@ class SystemMixin:
 
     def begin_install(self, disk, mode):
         plan = self.setup.get("plan") or {}
-        where = {"whole": f"on {self._drive_name(plan)}",
+        where = {"repair": "Putting a fresh copy of EMBER on this PC",
+                 "whole": f"on {self._drive_name(plan)}",
                  "wipe": f"on {self._drive_name(plan)}",
                  "alongside": f"next to {plan.get('os') or 'the existing system'} on {self._drive_name(plan)}"}[mode]
         self.modal = None
-        self.setup.update(title="Installing EMBER", sub=f"Installing {where}", pct=0, step="Starting")
+        self.setup.update(title="Repairing EMBER" if mode == "repair" else "Installing EMBER",
+                          sub=where if mode == "repair" else f"Installing {where}", pct=0, step="Starting")
 
         def on_line(line):
             if line.startswith("PROGRESS "):
-                parts = line.split(" ", 2)
-                self.setup["pct"] = int(parts[1])
-                self.setup["step"] = parts[2] if len(parts) > 2 else ""
+                parse_progress(line, self.setup)
 
         def on_done(rc, lines):
             if rc == 0 and "DONE" in lines:
@@ -606,9 +637,7 @@ class SystemMixin:
 
         def on_line(line):
             if line.startswith("PROGRESS "):
-                parts = line.split(" ", 2)
-                m["pct"] = int(parts[1])
-                m["step"] = parts[2] if len(parts) > 2 else ""
+                parse_progress(line, m)
 
         def on_done(rc, lines):
             if rc == 0 and "DONE" in lines:

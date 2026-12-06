@@ -19,6 +19,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import traceback
 import urllib.request
 
 MEDIUM = "/run/live/medium"
@@ -27,6 +29,8 @@ CONF = "/etc/ember/update.conf"
 PUBKEY = "/etc/ember/update.pub"
 FILES = ("filesystem.squashfs", "vmlinuz", "initrd.img")
 UA = "EMBER-OS-updater"
+LOG = "/run/ember-update.log"
+LOCK = "/run/ember-update.lock"
 
 
 def out(obj):
@@ -34,7 +38,8 @@ def out(obj):
 
 
 def progress(pct, msg):
-    print(f"PROGRESS {int(pct)} {msg}", flush=True)
+    # pct None = keep the bar where it is, just change the message
+    print(f"PROGRESS {'-' if pct is None else int(pct)} {msg}", flush=True)
 
 
 def fail(msg):
@@ -142,6 +147,7 @@ def get_manifest():
     if ok.returncode != 0:
         raise RuntimeError("update signature is not valid")
     m = json.loads(raw)
+    m["_id"] = hashlib.sha256(raw).hexdigest()[:16]   # identifies this exact release
     for name in FILES:
         f = m["files"][name]
         if not isinstance(f.get("size"), int) or len(f.get("sha256", "")) != 64:
@@ -178,11 +184,82 @@ def cmd_check():
          "notes": str(m.get("notes", ""))[:500], "size": size})
 
 
+def log(msg):
+    try:
+        with open(LOG, "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def download_part(url, path, size, sha, on_bytes):
+    """Fetch one chunk into `path`, resuming a partial file and retrying with
+    backoff on any network problem. Returns when the chunk is complete and its
+    SHA-256 matches; raises after repeated failures.
+
+    Note: when a connection drops mid-transfer, Python's HTTP client often just
+    stops returning data instead of raising, so a short file counts as a
+    dropped connection too, and the next attempt resumes from where it got to.
+    """
+    problem = None
+    for attempt in range(12):
+        if problem:
+            log(f"{os.path.basename(path)} attempt {attempt}: {problem}")
+            wait = min(30, 2 ** (attempt - 1))
+            progress(None, f"Connection problem, retrying in {wait}s")
+            time.sleep(wait)
+            problem = None
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        if have > size:
+            os.remove(path)
+            have = 0
+        if have < size:
+            try:
+                headers = {"User-Agent": UA}
+                if have:
+                    headers["Range"] = f"bytes={have}-"
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    if have and r.status != 206:      # server ignored the resume: start over
+                        have = 0
+                    with open(path, "ab" if have else "wb") as f:
+                        while have < size:
+                            chunk = r.read(min(1 << 18, size - have))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            have += len(chunk)
+                            on_bytes(have)
+                        f.flush()
+                        os.fsync(f.fileno())
+            except Exception as e:  # timeout, reset, DNS, HTTP error...
+                problem = f"{type(e).__name__}: {e}"
+                continue
+            if have < size:
+                problem = f"connection ended early at {have} of {size} bytes"
+                continue
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        if h.hexdigest() == sha:
+            return
+        os.remove(path)                               # complete but wrong: fetch it fresh
+        problem = "checksum mismatch, downloading it again"
+    raise RuntimeError(f"couldn't download {os.path.basename(path)} ({problem or 'too many retries'})")
+
+
 def cmd_apply():
     if os.geteuid() != 0:
         fail("must run as root")
     if not installed():
         fail("updates work once EMBER is installed")
+    import fcntl
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fail("an update is already downloading")
     cur = current_slot()
     if cur not in ("a", "b"):
         fail("can't tell which system slot is running")
@@ -198,65 +275,81 @@ def cmd_apply():
     total = sum(m["files"][n]["size"] for n in FILES)
     remount_rw()
     tdir = os.path.join(MEDIUM, "images", target)
-    shutil.rmtree(tdir, ignore_errors=True)
-    os.makedirs(tdir)
-    if shutil.disk_usage(tdir).free < total + 50 * 1024 * 1024:
+    pdir = os.path.join(tdir, ".download")
+    marker = os.path.join(pdir, "release")
+    # Keep chunks from an earlier, interrupted download of this same release.
+    try:
+        same = open(marker).read().strip() == m["_id"]
+    except OSError:
+        same = False
+    if not same:
+        shutil.rmtree(tdir, ignore_errors=True)
+        os.makedirs(pdir)
+        with open(marker, "w") as f:
+            f.write(m["_id"])
+    else:
+        for n in FILES + ("version",):                 # a half-assembled earlier attempt
+            if os.path.exists(os.path.join(tdir, n)):
+                os.remove(os.path.join(tdir, n))
+    if shutil.disk_usage(tdir).free < total * 2 + 50 * 1024 * 1024 - sum(
+            os.path.getsize(os.path.join(pdir, x)) for x in os.listdir(pdir)):
         fail("not enough space on the EMBER partition")
+    log(f"downloading release {m['_id']} (build {m.get('build')}) into slot {target}" + (" (resuming)" if same else ""))
     done = 0
-    for name in FILES:
-        info = m["files"][name]
-        # Big files come in chunks (some hosts cap file size): fetch each, check
-        # it, append it; then check the whole file.
-        parts = info.get("parts") or [{"path": name, "size": info["size"], "sha256": info["sha256"]}]
-        out_path = os.path.join(tdir, name + ".part")
-        whole = hashlib.sha256()
-        try:
+    last_shown = [-1]
+
+    def show(n):
+        mb = (done + n) // 1048576
+        if mb != last_shown[0]:
+            last_shown[0] = mb
+            progress(2 + (done + n) * 88 / max(total, 1), f"Downloading {mb} of {total // 1048576} MB")
+
+    try:
+        for name in FILES:
+            info = m["files"][name]
+            parts = info.get("parts") or [{"path": name, "size": info["size"], "sha256": info["sha256"]}]
+            for part in parts:
+                ppath = os.path.join(pdir, os.path.basename(part["path"]))
+                download_part(base + part["path"], ppath, part["size"], part["sha256"], show)
+                done += part["size"]
+                show(0)
+        progress(91, "Checking the download")
+        for name in FILES:
+            info = m["files"][name]
+            parts = info.get("parts") or [{"path": name}]
+            out_path = os.path.join(tdir, name + ".part")
+            whole = hashlib.sha256()
             with open(out_path, "wb") as f:
                 for part in parts:
-                    h = hashlib.sha256()
-                    got = 0
-                    for attempt in range(3):
-                        try:
-                            start = f.tell()
-                            with fetch(base + part["path"], timeout=60) as r:
-                                while True:
-                                    chunk = r.read(1 << 20)
-                                    if not chunk:
-                                        break
-                                    f.write(chunk)
-                                    h.update(chunk)
-                                    got += len(chunk)
-                                    progress(2 + (done + got) * 90 / max(total, 1),
-                                             f"Downloading {(done + got) // 1048576} of {total // 1048576} MB")
-                            break
-                        except OSError:
-                            if attempt == 2:
-                                raise
-                            f.seek(start)
-                            f.truncate()
-                            h, got = hashlib.sha256(), 0
-                    if got != part["size"] or h.hexdigest() != part["sha256"]:
-                        raise ValueError(f"{part['path']} is damaged (checksum mismatch)")
-                    done += got
+                    with open(os.path.join(pdir, os.path.basename(part["path"])), "rb") as src:
+                        for block in iter(lambda: src.read(1 << 20), b""):
+                            f.write(block)
+                            whole.update(block)
                 f.flush()
                 os.fsync(f.fileno())
-            with open(out_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    whole.update(chunk)
-        except Exception as e:
-            shutil.rmtree(tdir, ignore_errors=True)
-            fail(f"download failed: {str(e)[:150]}")
-        if whole.hexdigest() != info["sha256"] or os.path.getsize(out_path) != info["size"]:
-            shutil.rmtree(tdir, ignore_errors=True)
-            fail(f"{name} is damaged (checksum mismatch)")
-        os.rename(out_path, os.path.join(tdir, name))
+            if whole.hexdigest() != info["sha256"] or os.path.getsize(out_path) != info["size"]:
+                shutil.rmtree(tdir, ignore_errors=True)   # chunks fine but whole file isn't: start clean
+                fail(f"{name} is damaged (checksum mismatch)")
+            os.rename(out_path, os.path.join(tdir, name))
+    except SystemExit:
+        raise
+    except Exception as e:
+        log("FAILED: " + traceback.format_exc())
+        # Keep the chunks: "Try again" carries on from here.
+        fail(f"download stopped: {str(e)[:140]}")
     with open(os.path.join(tdir, "version"), "w") as f:
         f.write(f"{m.get('version', '?')} {m.get('build', 0)}\n")
+    shutil.rmtree(pdir, ignore_errors=True)
     os.sync()
     progress(95, "Installing")
     # Boot the new slot next time, once. If it never reaches the dashboard, GRUB goes back.
-    set_env(slot=target, prev=cur, pending=1, tries=1, rolledback=0)
+    try:
+        set_env(slot=target, prev=cur, pending=1, tries=1, rolledback=0)
+    except Exception as e:
+        log("FAILED setting boot slot: " + traceback.format_exc())
+        fail(f"couldn't switch to the new version: {e}")
     os.sync()
+    log("update ready")
     progress(100, "Ready: restart to finish")
     print("DONE", flush=True)
 
