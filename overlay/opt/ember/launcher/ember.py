@@ -576,7 +576,9 @@ class App(SystemMixin, StoreMixin):
         self.by_path = {g["path"]: g for g in self.games}
         self.recents.load(self.games)
         self.build()
-        if announce or (self.games and len(self.games) != before and before):
+        changed = getattr(self, "_scanned", False) and len(self.games) != before
+        self._scanned = True
+        if announce or changed:
             n = len(self.games)
             self.show_toast(f"{n} game{'s' if n != 1 else ''} found")
         self.dirty = True
@@ -959,7 +961,7 @@ class App(SystemMixin, StoreMixin):
             if now - self.last_poll > 2.0:
                 self.last_poll = now
                 if mounts_signature() != self.mount_sig and not self.setup:
-                    self.rescan(announce=True)
+                    self.rescan()   # announces only if the number of games changed
             minute = time.strftime("%H:%M")
             if minute != last_minute:
                 last_minute = minute
