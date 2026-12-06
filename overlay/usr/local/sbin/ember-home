@@ -17,4 +17,15 @@ else
 fi
 # Make sure the session start file exists (e.g. data drive seeded by an older version).
 [ -e /home/ember/.bash_profile ] || { cp -a /etc/skel/. /home/ember/; chown -R 1000:1000 /home/ember; }
+
+# Wi-Fi passwords and controller pairings: the system itself is a read-only
+# image with a temporary layer, so keep these on the EMBER partition instead
+# (root-only, not in the user's home).
+mount -o remount,rw,noatime /run/live/medium 2>/dev/null
+for d in iwd bluetooth; do
+  store=/run/live/medium/state/$d
+  mkdir -p "$store" && chmod 700 /run/live/medium/state "$store"
+  mkdir -p /var/lib/$d
+  mountpoint -q /var/lib/$d || mount --bind "$store" /var/lib/$d
+done
 exit 0

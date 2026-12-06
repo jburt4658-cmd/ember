@@ -3,7 +3,7 @@ Description=EMBER persistent home folder
 DefaultDependencies=no
 After=local-fs.target systemd-udev-settle.service
 Wants=systemd-udev-settle.service
-Before=getty@tty1.service ember-automount.service
+Before=getty@tty1.service ember-automount.service ember-display.service iwd.service bluetooth.service
 
 [Service]
 Type=oneshot

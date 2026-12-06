@@ -117,8 +117,10 @@ class FirstRunMixin:
                 return
             err = next((l[6:] for l in reversed(lines) if l.startswith("ERROR ")), "")
             if "No Bluetooth" in err:
+                # Keep trying quietly (the adapter can appear late); say why for now.
                 p["state"] = "nobt"
-                p["detail"] = "This PC has no Bluetooth. Plug a controller in with a USB cable."
+                p["detail"] = err.replace("No Bluetooth:", "").strip() or "No Bluetooth found"
+                p["retry_at"] = time.monotonic() + 8
                 return
             p["state"] = "retry"
             p["detail"] = "Still looking: make sure the Xbox button is flashing quickly"
@@ -153,12 +155,13 @@ class FirstRunMixin:
         if not p:
             return False
         now = time.monotonic()
-        if p["state"] == "retry" and now > p.get("retry_at", 0) and not p.get("task"):
-            p["state"], p["detail"] = "searching", "Looking for controllers…"
+        if p["state"] in ("retry", "nobt") and now > p.get("retry_at", 0) and not p.get("task"):
+            if p["state"] == "retry":
+                p["state"], p["detail"] = "searching", "Looking for controllers…"
             self.run_pairing()
         if p["state"] == "connected" and p["done_at"] and now - p["done_at"] > 2.2:
             self.close_pairing(True)
-        if p["state"] == "nobt" and self.input.pad_count:
+        if p["state"] == "nobt" and self.input.pad_count and not p.get("task"):
             p["state"], p["detail"] = "connected", "Controller connected"
             p["done_at"] = now
         return True   # animating
@@ -241,8 +244,12 @@ class FirstRunMixin:
             for i in range(3):
                 a = 0.3 + 0.7 * (0.5 + 0.5 * math.sin(t * 5 - i * 0.9))
                 pygame.draw.circle(s, tuple(int(c * a) for c in EMBER_HOT), (pill.left + 24 + i * 14, pill.centery), 5)
-        self.text(s, p["detail"][:44], (pill.left + 72, pill.centery), 19,
+        self.text(s, p["detail"][:40] + ("…" if len(p["detail"]) > 40 else ""), (pill.left + 72, pill.centery), 19,
                   DARK_TEXT if st == "connected" else TEXT, "SemiBold", "midleft")
+        if st == "nobt":
+            lines = self.wrap_lines(p["detail"], 17, 440, 3) + ["", "A controller plugged in with a USB cable works too."]
+            for j, ln in enumerate(lines):
+                self.text(s, ln, (pill.left, pill.bottom + 14 + j * 24), 17, TEXT_DIM, "Medium")
 
         hint = "Enter / A: skip" if st != "connected" else ""
         if p.get("first_run") and st != "connected":

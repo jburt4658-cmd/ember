@@ -879,7 +879,10 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             lines.append("Retro app: not installed (get it in the Store)")
         lines.append("")
         lines.append("Drives: " + (", ".join(os.path.basename(d) for d in drives) if drives else "none found"))
-        self.modal = {"title": "System info", "lines": lines, "options": [("OK", None)], "sel": 0, "wide": True}
+        opts = [("OK", None)]
+        if self.installed:
+            opts.append(("Reset EMBER…", self.open_reset))
+        self.modal = {"title": "System info", "lines": lines, "options": opts, "sel": 0, "wide": True}
 
     def modal_choice(self, value):
         self.modal = None

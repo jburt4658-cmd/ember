@@ -171,6 +171,11 @@ class SystemMixin:
 
     def _after_status(self, rc, lines):
         st = last_json(lines)
+        pending = os.path.join(os.path.expanduser("~"), ".local/share/ember/firstrun-pending")
+        if st.get("edition") != "base" and os.path.exists(pending):
+            os.remove(pending)
+            self.start_first_run(then=None)
+            return
         if st.get("edition") == "base":
             if self.setup_needed():
                 self.start_first_run(then=self.start_required_update)
@@ -355,6 +360,52 @@ class SystemMixin:
                                           ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
 
         self.run_task(sudo("/usr/local/sbin/ember-install", "--install", disk, mode), on_line, on_done)
+
+    # --------------------------------------------------------------- reset ----
+    def open_reset(self):
+        self.modal = {"title": "Reset EMBER",
+                      "lines": ["Reset settings: Wi-Fi networks, controller pairings, RetroArch",
+                                "settings and recently played go back to defaults. Games, apps and",
+                                "saves are kept.",
+                                "",
+                                "Erase everything: also removes installed games and apps, and the",
+                                "saves, ROMs and BIOS files stored on this console (not USB drives).",
+                                "",
+                                "Either way EMBER restarts into first-time setup."],
+                      "options": [("Reset settings", lambda: self.confirm_reset("settings")),
+                                  ("Erase everything", lambda: self.confirm_reset("everything")),
+                                  ("Cancel", None)],
+                      "sel": 2, "wide": True, "danger": 1}
+
+    def confirm_reset(self, mode):
+        what = "reset all settings" if mode == "settings" else "erase all games, apps, saves and settings on this console"
+        self.modal = {"title": "Are you sure?", "lines": [f"This will {what}.", "It can't be undone."],
+                      "options": [("Cancel", None), ("Reset settings" if mode == "settings" else "Erase everything",
+                                                     lambda: self.do_reset(mode))],
+                      "sel": 0, "danger": 1}
+
+    def do_reset(self, mode):
+        self.modal = None
+        self.setup = {"title": "Resetting EMBER", "sub": "Back to default settings" if mode == "settings"
+                      else "Erasing this console's games, apps, saves and settings", "pct": 0, "step": "Starting"}
+
+        def on_line(line):
+            if line.startswith("PROGRESS "):
+                parse_progress(line, self.setup)
+
+        def on_done(rc, lines):
+            if rc == 0 and "DONE" in lines:
+                self.setup.update(title="Done", sub="Restarting…", pct=100)
+                self.draw()
+                self.present()
+                time.sleep(1.5)
+                self.power("reboot")
+            else:
+                err = error_of(lines, "The reset stopped.")
+                self.setup = None
+                self.modal = {"title": "Reset didn't finish", "lines": [err[:90]], "options": [("OK", None)], "sel": 0}
+
+        self.run_task(sudo("/usr/local/sbin/ember-reset", mode), on_line, on_done)
 
     def power(self, what):
         self.modal = None

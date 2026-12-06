@@ -1,0 +1,40 @@
+#!/bin/sh
+# Reset EMBER to default settings.
+#
+#   ember-reset settings     Wi-Fi networks, controller pairings, RetroArch
+#                            settings, recently played, setup. Keeps games,
+#                            apps, saves and ROMs.
+#   ember-reset everything   Also removes installed games and apps, saves,
+#                            ROMs and BIOS files stored on the console.
+#
+# Only the console's own storage is touched, never USB drives or other
+# partitions. Afterwards the launcher restarts into first-run setup.
+set -eu
+MODE="${1:-}"
+case "$MODE" in settings|everything) ;; *) echo "ERROR usage: ember-reset settings|everything"; exit 2 ;; esac
+grep -qw ember.installed=1 /proc/cmdline || { echo "ERROR reset works on an installed EMBER"; exit 1; }
+H=/home/ember
+mountpoint -q "$H" || { echo "ERROR the EMBER storage isn't mounted"; exit 1; }
+
+echo "PROGRESS 10 Forgetting Wi-Fi networks and controllers"
+systemctl stop iwd bluetooth 2>/dev/null || true
+for d in /var/lib/iwd /var/lib/bluetooth; do
+  [ -d "$d" ] && find "$d" -mindepth 1 -delete
+done
+
+echo "PROGRESS 40 Resetting settings"
+rm -rf "$H/.config" "$H/.local" "$H/.cache"
+if [ "$MODE" = everything ]; then
+  echo "PROGRESS 60 Erasing games, apps and saves"
+  find "$H" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} +
+fi
+
+echo "PROGRESS 85 Restoring defaults"
+cp -a /etc/skel/. "$H/"
+mkdir -p "$H/roms/nes" "$H/roms/snes" "$H/roms/gba" "$H/roms/psx" "$H/bios" "$H/saves" "$H/games" "$H/apps" \
+         "$H/.local/share/ember"
+touch "$H/.local/share/ember/firstrun-pending"
+chown -R 1000:1000 "$H"
+sync
+echo "PROGRESS 100 Done"
+echo "DONE"

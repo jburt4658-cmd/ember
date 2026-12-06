@@ -11,6 +11,7 @@
 Once trusted, a controller reconnects by itself whenever it's turned on.
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -25,7 +26,10 @@ def say(*parts):
 
 def busctl(*args, timeout=15):
     # busctl call SERVICE OBJECT INTERFACE METHOD: the service name comes first.
-    res = subprocess.run(["busctl", "--json=short", *args], capture_output=True, text=True, timeout=timeout)
+    # --auto-start=no: if bluetoothd isn't running, fail at once instead of
+    # waiting ~25 s for D-Bus to try starting it (wait_for_adapter starts it).
+    res = subprocess.run(["busctl", "--json=short", "--auto-start=no", "--timeout=5", *args],
+                         capture_output=True, text=True, timeout=timeout)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "busctl failed")
     return json.loads(res.stdout) if res.stdout.strip() else None
@@ -92,11 +96,70 @@ def out(obj):
     print(json.dumps(obj), flush=True)
 
 
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def unblock():
+    import glob
+    for r in glob.glob("/sys/class/rfkill/rfkill*"):
+        if read(f"{r}/type") == "bluetooth" and read(f"{r}/soft") == "1":
+            try:
+                with open(f"{r}/soft", "w") as f:
+                    f.write("0")
+            except OSError:
+                pass
+
+
+def why_no_adapter():
+    """A plain-language reason for 'no adapter'."""
+    import glob
+    hci = [os.path.basename(h) for h in glob.glob("/sys/class/bluetooth/hci*")]
+    service = subprocess.run(["systemctl", "is-active", "bluetooth"], capture_output=True, text=True).stdout.strip()
+    hard = any(read(f"{r}/type") == "bluetooth" and read(f"{r}/hard") == "1" for r in glob.glob("/sys/class/rfkill/rfkill*"))
+    fw = ""
+    try:
+        log = subprocess.run(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=10).stdout
+        bad = [l for l in log.splitlines() if "bluetooth" in l.lower() and ("fail" in l.lower() or "error" in l.lower())]
+        fw = bad[-1][:90] if bad else ""
+    except Exception:
+        pass
+    if hard:
+        return "Bluetooth is switched off by a hardware switch or key"
+    if not hci:
+        return "No Bluetooth hardware was detected" + (f" ({fw})" if fw else "")
+    if service != "active":
+        return f"The Bluetooth service isn't running ({service or 'unknown'})"
+    return "The Bluetooth adapter didn't respond" + (f" ({fw})" if fw else "")
+
+
+def wait_for_adapter(seconds=20):
+    """Bluetooth chips (Intel especially) load firmware at boot and can show
+    up a while after the dashboard does: wait, and nudge things along."""
+    started = False
+    end = time.time() + seconds
+    while time.time() < end:
+        unblock()
+        apath, a = adapter(objects())
+        if apath:
+            return apath, a
+        if not started:
+            subprocess.run(["systemctl", "start", "bluetooth"], capture_output=True)
+            subprocess.run(["modprobe", "btusb"], capture_output=True)
+            started = True
+        time.sleep(1)
+    return None, None
+
+
 def cmd_pair(seconds):
-    objs = objects()
-    apath, a = adapter(objs)
+    say("STATUS starting Getting Bluetooth ready")
+    apath, a = wait_for_adapter()
     if not apath:
-        say("ERROR", "No Bluetooth adapter found")
+        say("ERROR", "No Bluetooth:", why_no_adapter())
         return 1
     if not a.get("Powered"):
         power_on(apath)
