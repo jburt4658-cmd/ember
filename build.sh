@@ -100,7 +100,12 @@ fi
 
 # ------------------------------------------------------------- overlay ----
 log "Applying EMBER files"
-cp -a "$HERE/overlay/." "$CHROOT/"
+# Copy as root-owned files whoever owns the checkout (on CI the source belongs
+# to a normal user, and sudo refuses a sudoers file it doesn't trust).
+cp -r --preserve=mode,timestamps,links --no-preserve=ownership "$HERE/overlay/." "$CHROOT/"
+chown root:root "$CHROOT"
+( cd "$HERE/overlay" && find . -mindepth 1 ! -path './home/*' -print0 ) \
+  | ( cd "$CHROOT" && xargs -0 chown -h root:root )
 chmod 440 "$CHROOT/etc/sudoers.d/ember"
 echo ember > "$CHROOT/etc/hostname"
 printf '127.0.0.1\tlocalhost\n127.0.1.1\tember\n' > "$CHROOT/etc/hosts"
@@ -144,6 +149,11 @@ COMPRESS=gzip
 MODULES=most
 EOF
 inchroot update-initramfs -u -k all
+
+# Safety check: system files must belong to root (sudo, systemd and the boot
+# depend on it).
+bad=$(find "$CHROOT" -xdev \( -path "$CHROOT/home" -o -path "$CHROOT/proc" -o -path "$CHROOT/sys" -o -path "$CHROOT/dev" -o -path "$CHROOT/run" -o -path "$CHROOT/tmp" -o -path "$CHROOT/var" \) -prune -o ! -uid 0 -print | head -5)
+if [ -n "$bad" ]; then echo "ERROR: files not owned by root in the image:"; echo "$bad"; exit 1; fi
 
 # ------------------------------------------------------------- cleanup ----
 log "Cleaning up"

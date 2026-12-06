@@ -252,9 +252,9 @@ class SystemMixin:
                                       ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
         else:
             why = {"none": "No internal drive was found to install EMBER on.",
-                   "too-small": "The drive is too small: EMBER needs at least 8 GB."}.get(mode, error_of(lines, "Couldn't read the drives."))
+                   "too-small": "The drive is too small: EMBER needs at least 8 GB."}.get(mode, error_of(lines, "Couldn't read the drives: " + " ".join(l for l in lines if l.strip())[-160:]))
             self.setup.update(title="Can't install", sub=why)
-            self.modal = {"title": "Can't install EMBER", "lines": [why],
+            self.modal = {"title": "Can't install EMBER", "lines": self.wrap_lines(why, 18, 560, 5),
                           "options": [("Try again", self.start_setup),
                                       ("Power off", lambda: self.power("poweroff"))], "sel": 0, "locked": True}
 

@@ -304,7 +304,14 @@ install_alongside() {  # add a 5 GB EMBER partition, keep everything else
 
 # ----------------------------------------------------------------------------
 case "${1:-}" in
-  --plan) plan; exit 0 ;;
+  --plan)
+    # Report problems instead of exiting silently.
+    set +e
+    trap 'echo "ERROR drive check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+    out=$(plan 2>/tmp/ember-plan.err)
+    if [ -n "$out" ]; then echo "$out"; exit 0; fi
+    echo "ERROR drive check failed: $(tail -n 3 /tmp/ember-plan.err | tr '\n' ' ')"
+    exit 1 ;;
   --install) ;;
   *) echo "usage: ember-install --plan | --install DISK whole|alongside|wipe" >&2; exit 2 ;;
 esac
