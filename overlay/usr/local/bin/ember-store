@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""EMBER Store client (runs as the console user; games install to ~/games).
+
+    ember-store catalog          JSON: the store's games (signature-checked)
+    ember-store install ID       download + verify + install ("PROGRESS n msg" lines)
+    ember-store remove ID        uninstall (saves are kept)
+
+The store is a folder of files on the web (by default the "store" release of
+the EMBER GitHub repo): catalog.json, catalog.sig, and one .ember package
+(a zip) plus a cover image per game. catalog.sig is an Ed25519 signature
+checked against /etc/ember/update.pub, and each package is checked against
+the catalog's SHA-256, so only games you published can be installed.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+
+CONF = "/etc/ember/update.conf"
+PUBKEY = "/etc/ember/update.pub"
+HOME = os.path.expanduser("~")
+GAMES = os.path.join(HOME, "games")
+CACHE = os.path.join(HOME, ".cache/ember")
+UA = "EMBER-OS-store"
+MAX_PACKAGE = 2 * 1024 ** 3
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def progress(pct, msg):
+    print(f"PROGRESS {int(pct)} {msg}", flush=True)
+
+
+def fail(msg):
+    print(f"ERROR {msg}", flush=True)
+    sys.exit(1)
+
+
+def store_url():
+    url = ""
+    try:
+        for line in open(CONF):
+            if line.startswith("STORE_URL="):
+                url = line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    if url and not url.endswith("/"):
+        url += "/"
+    return url
+
+
+def fetch(url, timeout=20):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout)
+
+
+def safe_name(s):
+    return bool(s) and all(c.isalnum() or c in "-_." for c in s) and not s.startswith(".")
+
+
+def get_catalog():
+    base = store_url()
+    if not base:
+        raise RuntimeError("no store is set up for this build")
+    if not base.startswith("https://") and not os.path.exists("/etc/ember/allow-http-updates"):
+        raise RuntimeError("store must use https")
+    with fetch(base + "catalog.json") as r:
+        raw = r.read(2_000_000)
+    with fetch(base + "catalog.sig") as r:
+        sig = r.read(4096)
+    with tempfile.TemporaryDirectory() as d:
+        mp, sp = os.path.join(d, "c"), os.path.join(d, "s")
+        open(mp, "wb").write(raw)
+        open(sp, "wb").write(sig)
+        ok = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", PUBKEY,
+                             "-rawin", "-in", mp, "-sigfile", sp], capture_output=True)
+    if ok.returncode != 0:
+        raise RuntimeError("store signature is not valid")
+    cat = json.loads(raw)
+    games = []
+    for g in cat.get("games", []):
+        if not (safe_name(g.get("id", "")) and safe_name(g.get("package", ""))
+                and len(g.get("sha256", "")) == 64 and isinstance(g.get("size"), int)):
+            continue
+        if g.get("cover") and not safe_name(g["cover"]):
+            g["cover"] = ""
+        games.append(g)
+    return base, games
+
+
+def installed_version(gid):
+    try:
+        return json.load(open(os.path.join(GAMES, gid, "manifest.json"))).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def cache_cover(base, g):
+    """Covers are cached locally so the Store tab can show them."""
+    if not g.get("cover"):
+        return None
+    os.makedirs(os.path.join(CACHE, "covers"), exist_ok=True)
+    path = os.path.join(CACHE, "covers", f"{g['id']}-{g.get('version', '0')}.png")
+    if not os.path.exists(path):
+        try:
+            with fetch(base + g["cover"]) as r:
+                data = r.read(4_000_000)
+            if data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff":
+                with open(path + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(path + ".tmp", path)
+        except OSError:
+            return None
+    return path if os.path.exists(path) else None
+
+
+def cmd_catalog():
+    try:
+        base, games = get_catalog()
+    except Exception as e:
+        return out({"error": str(e)[:200], "games": []})
+    for g in games:
+        g["installed"] = installed_version(g["id"])
+        g["cover_path"] = cache_cover(base, g)
+    os.makedirs(CACHE, exist_ok=True)
+    out({"games": games, "fetched": time.time()})
+
+
+def cmd_install(gid):
+    progress(1, "Checking the store")
+    try:
+        base, games = get_catalog()
+    except Exception as e:
+        fail(str(e)[:200])
+    g = next((x for x in games if x["id"] == gid), None)
+    if not g:
+        fail("game not found in the store")
+    if g["size"] > MAX_PACKAGE:
+        fail("package is too big")
+    os.makedirs(GAMES, exist_ok=True)
+    if shutil.disk_usage(GAMES).free < g["size"] * 3:
+        fail("not enough space for this game")
+    tmpdir = tempfile.mkdtemp(prefix=f".{gid}-", dir=GAMES)
+    try:
+        pkg = os.path.join(tmpdir, "package.ember")
+        h, got = hashlib.sha256(), 0
+        with fetch(base + g["package"], timeout=60) as r, open(pkg, "wb") as f:
+            while True:
+                chunk = r.read(1 << 18)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > g["size"]:
+                    fail("download is bigger than expected")
+                f.write(chunk)
+                h.update(chunk)
+                progress(2 + got * 85 / max(1, g["size"]), f"Downloading {got // 1048576 or 1} of {max(1, g['size'] // 1048576)} MB")
+        if got != g["size"] or h.hexdigest() != g["sha256"]:
+            fail("download is damaged (checksum mismatch)")
+        progress(90, "Installing")
+        dest = os.path.join(tmpdir, "game")
+        os.makedirs(dest)
+        with zipfile.ZipFile(pkg) as z:
+            for info in z.infolist():
+                name = info.filename
+                target = os.path.realpath(os.path.join(dest, name))
+                if not target.startswith(os.path.realpath(dest) + os.sep) or name.startswith("/"):
+                    fail("package contains unsafe paths")
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    fail("package contains links")
+            z.extractall(dest)
+            for info in z.infolist():
+                mode = (info.external_attr >> 16) & 0o777
+                if mode and not info.is_dir():
+                    os.chmod(os.path.join(dest, info.filename), mode & 0o755)
+        man = json.load(open(os.path.join(dest, "manifest.json")))
+        if man.get("id") != gid:
+            fail("package doesn't match the store listing")
+        final = os.path.join(GAMES, gid)
+        old = final + ".old"
+        if os.path.exists(final):
+            shutil.rmtree(old, ignore_errors=True)
+            os.rename(final, old)
+        os.rename(dest, final)
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    progress(100, "Installed")
+    print("DONE", flush=True)
+
+
+def cmd_remove(gid):
+    if not safe_name(gid):
+        fail("bad game id")
+    path = os.path.join(GAMES, gid)
+    if not os.path.isdir(path):
+        fail("not installed")
+    shutil.rmtree(path)
+    print("DONE", flush=True)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "catalog"
+    if cmd == "catalog":
+        cmd_catalog()
+    elif cmd == "install" and len(sys.argv) > 2 and safe_name(sys.argv[2]):
+        cmd_install(sys.argv[2])
+    elif cmd == "remove" and len(sys.argv) > 2:
+        cmd_remove(sys.argv[2])
+    else:
+        fail("usage: ember-store catalog | install ID | remove ID")
+
+
+if __name__ == "__main__":
+    main()

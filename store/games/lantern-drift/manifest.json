@@ -1,0 +1,11 @@
+{
+  "id": "lantern-drift",
+  "title": "Lantern Drift",
+  "version": "1.0",
+  "author": "EMBER",
+  "genre": "Adventure",
+  "players": "1",
+  "description": "Deep in a cave, your lantern is the only light and it's fading. Collect fireflies to keep it burning, find the way down, and use your flare to scare off the bats that hunt in the dark.",
+  "runtime": "python",
+  "entry": "main.py"
+}

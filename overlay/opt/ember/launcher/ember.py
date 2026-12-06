@@ -20,6 +20,7 @@ from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from system import SystemMixin  # noqa: E402
+from store import StoreMixin  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -65,6 +66,9 @@ SYSTEMS = [
      {".cue", ".chd", ".pbp", ".m3u", ".ccd", ".toc", ".img", ".iso"}, "pcsx_rearmed_libretro.so", (64, 120, 222)),
 ]
 SYS = {s[0]: s for s in SYSTEMS}
+# Original games made for EMBER (installed from the Store, or a games/ folder on a drive).
+SYS["ember"] = ("ember", "Originals", "Made for EMBER", [], set(), None, (232, 96, 36))
+GAME_DIR_NAMES = ["games", "Games", "ember/games", "EMBER/games"]
 ROM_DIR_NAMES = ["roms", "ROMs", "ROMS", "Roms", "ember/roms", "EMBER/roms"]
 
 
@@ -175,8 +179,44 @@ def scan_games():
                                 "root": root,
                                 "cover": find_cover(sysdir, dirpath, fn),
                             })
+    games += scan_originals(seen)
     games.sort(key=lambda g: g["title"].lower())
     return games
+
+
+def scan_originals(seen):
+    """Games made for EMBER: folders with a manifest.json."""
+    found = []
+    for root in mounted_roots():
+        for gd in GAME_DIR_NAMES:
+            base = os.path.join(root, gd)
+            if not os.path.isdir(base):
+                continue
+            try:
+                entries = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for entry in entries:
+                d = os.path.join(base, entry)
+                mf = os.path.join(d, "manifest.json")
+                if entry.startswith(".") or not os.path.isfile(mf):
+                    continue
+                fid = file_id(d)
+                if fid in seen:
+                    continue
+                seen.add(fid)
+                try:
+                    with open(mf) as f:
+                        m = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                if m.get("runtime") not in ("python", "exec", "libretro"):
+                    continue
+                cover = os.path.join(d, "cover.png")
+                found.append({"path": d, "title": str(m.get("title") or entry), "system": "ember",
+                              "root": root, "cover": cover if os.path.isfile(cover) else None,
+                              "id": str(m.get("id") or entry), "manifest": m})
+    return found
 
 
 def find_cover(sysdir, dirpath, fn):
@@ -448,15 +488,15 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin):
-    TABS = ["Home", "Library", "Settings"]
+class App(SystemMixin, StoreMixin):
+    TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
         pygame.display.init()
         pygame.font.init()
         self.fonts = Fonts()
         self.input = Input()
-        self.store = Store()
+        self.recents = Store()
         self.screen = None
         self.window = None
         self.open_display()
@@ -464,7 +504,7 @@ class App(SystemMixin):
         self.art_cache = {}
         self.tab = 0
         self.lib_filter = None
-        self.focus = {0: 0, 1: 0, 2: 0}
+        self.focus = {0: 0, 1: 0, 2: 0, 3: 0}
         self.scroll = 0.0
         self.scroll_target = 0.0
         self.modal = None
@@ -478,6 +518,8 @@ class App(SystemMixin):
         self.installed = True
         self.update_available = False
         self.setup = None
+        self.item_class = Item
+        self.store_init()
         self.rescan()
         self.system_init()
 
@@ -532,7 +574,7 @@ class App(SystemMixin):
         before = len(self.games)
         self.games = scan_games()
         self.by_path = {g["path"]: g for g in self.games}
-        self.store.load(self.games)
+        self.recents.load(self.games)
         self.build()
         if announce or (self.games and len(self.games) != before and before):
             n = len(self.games)
@@ -545,13 +587,13 @@ class App(SystemMixin):
 
     # ---- layout -----------------------------------------------------------
     def build(self):
-        self.pages = {0: self.build_home(), 1: self.build_library(), 2: self.build_settings()}
+        self.pages = {0: self.build_home(), 1: self.build_library(), 2: self.build_store(), 3: self.build_settings()}
         for k, items in self.pages.items():
             if items:
                 self.focus[k] = min(self.focus.get(k, 0), len(items) - 1)
 
     def recent_games(self):
-        return [self.by_path[r["path"]] for r in self.store.recent if r["path"] in self.by_path]
+        return [self.by_path[r["path"]] for r in self.recents.recent if r["path"] in self.by_path]
 
     def count(self, key):
         return sum(1 for g in self.games if g["system"] == key)
@@ -570,8 +612,9 @@ class App(SystemMixin):
             items.append(Item((x, y, tw, th), "system", {"system": s[0]}))
         row_y, rw, rh = 490, 220, 168
         items.append(Item((60, row_y, rw, rh), "allgames"))
-        for i, g in enumerate(recent[1:5] if recent else []):
-            items.append(Item((60 + (i + 1) * (rw + 15), row_y, rw, rh), "game", {"game": g}))
+        items.append(Item((60 + rw + 15, row_y, rw, rh), "storetile"))
+        for i, g in enumerate(recent[1:4] if recent else []):
+            items.append(Item((60 + (i + 2) * (rw + 15), row_y, rw, rh), "game", {"game": g}))
         return items
 
     def library_games(self):
@@ -582,7 +625,7 @@ class App(SystemMixin):
     def build_library(self):
         items = []
         x = 60
-        for key in [None] + [s[0] for s in SYSTEMS]:
+        for key in [None] + [s[0] for s in SYSTEMS] + ["ember"]:
             label = "All" if key is None else SYS[key][1]
             n = len(self.games) if key is None else self.count(key)
             w = self.fonts.get(20, "SemiBold").size(f"{label}  {n}")[0] + 44
@@ -625,6 +668,8 @@ class App(SystemMixin):
 
     def switch_tab(self, d):
         self.tab = (self.tab + d) % len(self.TABS)
+        if self.tab == 2:
+            self.store_refresh()
         self.scroll = self.scroll_target = 0.0
         self.tab_anim = 0.0
         self.ensure_visible()
@@ -634,18 +679,25 @@ class App(SystemMixin):
         if k in ("hero", "game"):
             self.launch(it.data["game"])
         elif k == "welcome":
-            self.show_help()
+            self.tab, self.tab_anim = 2, 0.0
+            self.store_refresh()
         elif k == "system":
             self.lib_filter = it.data["system"]
             self.build()
             self.tab, self.tab_anim = 1, 0.0
-            self.focus[1] = 5 if self.library_games() else 1 + [s[0] for s in SYSTEMS].index(self.lib_filter)
+            self.focus[1] = 6 if self.library_games() else 1 + [s[0] for s in SYSTEMS].index(self.lib_filter)
             self.scroll = self.scroll_target = 0.0
+        elif k == "storetile":
+            self.tab, self.tab_anim = 2, 0.0
+            self.scroll = self.scroll_target = 0.0
+            self.store_refresh()
+        elif k == "storegame":
+            self.open_store_game(it.data["g"])
         elif k == "allgames":
             self.lib_filter = None
             self.build()
             self.tab, self.tab_anim = 1, 0.0
-            self.focus[1] = 5 if self.games else 0
+            self.focus[1] = 6 if self.games else 0
             self.scroll = self.scroll_target = 0.0
         elif k == "chip":
             self.lib_filter = it.data["filter"]
@@ -670,7 +722,7 @@ class App(SystemMixin):
                 self.confirm_power(key)
 
     def back(self):
-        if self.tab == 1 and self.focus[1] >= 6:
+        if self.tab == 1 and self.focus[1] >= 7:
             self.focus[1] = 0
             self.ensure_visible()
         elif self.tab != 0:
@@ -744,8 +796,38 @@ class App(SystemMixin):
                         except OSError:
                             pass
 
+    def launch_original(self, game):
+        m, d = game["manifest"], game["path"]
+        gid = game["id"]
+        env = dict(os.environ, EMBER_GAME_ID=gid, PYTHONDONTWRITEBYTECODE="1",
+                   EMBER_SAVE_DIR=os.path.join(HOME, ".local/share/ember/saves", gid),
+                   PYTHONPATH="/opt/ember/sdk" + (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+        rt = m.get("runtime")
+        entry = os.path.realpath(os.path.join(d, str(m.get("entry", ""))))
+        if rt in ("python", "exec") and not (entry.startswith(os.path.realpath(d) + os.sep) and os.path.isfile(entry)):
+            self.show_toast("This game is missing its start file")
+            return
+        if rt == "python":
+            cmd = ["python3", entry]
+        elif rt == "exec":
+            cmd = [entry]
+        else:  # a homebrew ROM bundled with its emulator settings
+            sysk, rom = m.get("system"), os.path.realpath(os.path.join(d, str(m.get("rom", ""))))
+            core = find_core(SYS[sysk][5]) if sysk in SYS and SYS[sysk][5] else None
+            if not core or not rom.startswith(os.path.realpath(d) + os.sep):
+                self.show_toast("Can't start this game: emulator or game file missing")
+                return
+            cmd = ["retroarch", "--config", RA_CONFIG, "-f", "-L", core, rom]
+        self.recents.played(game)
+        self.build()
+        self.focus[0] = 0
+        self.run_external(cmd, title=game["title"], env=env, cwd=d)
+
     def launch(self, game):
         key = game["system"]
+        if key == "ember":
+            self.launch_original(game)
+            return
         core = find_core(SYS[key][5])
         if not core:
             self.modal = {"title": f"{SYS[key][1]} emulator missing",
@@ -768,7 +850,7 @@ class App(SystemMixin):
                 os.makedirs(d, exist_ok=True)
             except OSError:
                 pass
-        self.store.played(game)
+        self.recents.played(game)
         self.build()
         self.focus[0] = 0
         self.run_external(["retroarch", "--config", RA_CONFIG, "--appendconfig", append,
@@ -783,14 +865,14 @@ class App(SystemMixin):
                     out += os.listdir(d)
         return out
 
-    def run_external(self, cmd, title=None):
+    def run_external(self, cmd, title=None, env=None, cwd=None):
         self.draw_message(f"Starting {title}…" if title else "Opening RetroArch…")
         pygame.time.wait(250)
         self.close_display()
         pygame.display.quit()  # free the GPU and screen for the emulator
         try:
             log = open(os.path.join(LOCAL_DATA, "retroarch.log"), "w")
-            subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT)
+            subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd)
             log.close()
         except OSError as e:
             print("launch failed:", e, file=sys.stderr)
@@ -804,7 +886,7 @@ class App(SystemMixin):
 
     # ---- loop -------------------------------------------------------------
     def ensure_visible(self):
-        if self.tab != 1:
+        if self.tab not in (1, 2):
             self.scroll_target = 0
             return
         it = self.current()
@@ -848,6 +930,8 @@ class App(SystemMixin):
             self.switch_tab(1)
         elif a == START:
             self.power_menu()
+        elif a == Y and self.tab == 2:
+            self.store_refresh(force=True)
 
     def run(self):
         clock = pygame.time.Clock()
@@ -953,6 +1037,8 @@ class App(SystemMixin):
         items = self.items()
         if self.tab == 0:
             self.text(page, "Recently played" if self.recent_games() else "Library", (60 + dx, 452), 20, TEXT_DIM, "SemiBold")
+        if self.tab == 2:
+            self.draw_store_header(page, dx)
         if self.tab == 1 and not self.library_games():
             self.text(page, "No games here yet", (W // 2, 330), 30, TEXT, "Bold", "midtop")
             self.text(page, "Settings  ›  Adding games shows where to put them.", (W // 2, 374), 20, TEXT_DIM, "Regular", "midtop")
@@ -1003,7 +1089,7 @@ class App(SystemMixin):
             x = r.right + 26
 
     def item_rect(self, it, dx):
-        r = it.rect.move(dx, -int(self.scroll) if (self.tab == 1 and it.scroll) else 0)
+        r = it.rect.move(dx, -int(self.scroll) if (self.tab in (1, 2) and it.scroll) else 0)
         grow = it.focus_t * 0.045
         return r.inflate(int(r.width * grow), int(r.height * grow))
 
@@ -1020,7 +1106,7 @@ class App(SystemMixin):
         r = self.item_rect(it, dx)
         if r.bottom < 60 or r.top > H:
             return
-        if self.tab == 1 and it.scroll and it.kind == "game" and r.top < 158:
+        if self.tab in (1, 2) and it.scroll and it.kind in ("game", "storegame") and r.top < (158 if self.tab == 1 else 136):
             return  # hide grid rows scrolled under the filter chips
         t = it.focus_t
         k = it.kind
@@ -1046,8 +1132,8 @@ class App(SystemMixin):
             self.draw_panel(s, r, (60, 40, 32), (34, 30, 30))
             self.draw_logo(s, (r.left + 32, r.top + 34), 30)
             self.text(s, "Welcome to EMBER", (r.left + 32, r.bottom - 120), 34, TEXT, "ExtraBold")
-            self.text(s, "Plug in a drive with a roms folder to get started.", (r.left + 32, r.bottom - 72), 18, TEXT_DIM)
-            self.text(s, "Press A to see how", (r.left + 32, r.bottom - 44), 18, EMBER_HOT, "SemiBold")
+            self.text(s, "Get free games in the Store, or plug in a drive with yours.", (r.left + 32, r.bottom - 72), 18, TEXT_DIM)
+            self.text(s, "Press A to open the Store", (r.left + 32, r.bottom - 44), 18, EMBER_HOT, "SemiBold")
         elif k == "system":
             key = it.data["system"]
             _k, label, sub, _f, _e, core, col = SYS[key]
@@ -1057,6 +1143,15 @@ class App(SystemMixin):
             n = self.count(key)
             line = f"{n} game{'s' if n != 1 else ''}" if find_core(core) else "Emulator missing"
             self.text(s, line, (r.left + 22, r.bottom - 38), 18, (235, 228, 222), "SemiBold")
+        elif k == "storegame":
+            self.draw_store_item(s, it, r)
+        elif k == "storetile":
+            self.draw_panel(s, r, (92, 44, 26), (44, 26, 22))
+            bx, by = r.left + 24, r.top + 26
+            pygame.draw.rect(s, EMBER, (bx, by + 8, 40, 30), border_radius=5)
+            pygame.draw.arc(s, EMBER_HOT, (bx + 10, by - 4, 20, 22), 0, 3.14, 3)
+            self.text(s, "Store", (r.left + 22, r.bottom - 66), 24, TEXT, "Bold")
+            self.text(s, "Free games for EMBER", (r.left + 22, r.bottom - 36), 17, TEXT_DIM, "Medium")
         elif k == "allgames":
             self.draw_panel(s, r, PANEL_HI, PANEL)
             self.draw_grid_glyph(s, (r.left + 24, r.top + 24))

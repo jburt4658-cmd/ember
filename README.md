@@ -1,8 +1,9 @@
 # EMBER OS
 
 A lightweight retro game console OS for x86-64 PCs, built on Debian 13.
-It boots straight into a controller-driven tile dashboard, and RetroArch
-runs the games.
+It boots straight into a controller-driven tile dashboard. RetroArch runs
+retro games, and **original games** made for EMBER come from the built-in
+**Store** (see [docs/making-games.md](docs/making-games.md)).
 
 | System | Emulator core | Files |
 |---|---|---|

@@ -128,7 +128,9 @@ inchroot chown -R ember:ember /home/ember
 echo "$EMBER_VERSION $EMBER_BUILD" > "$CHROOT/etc/ember-version"
 sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"EMBER OS $EMBER_VERSION\"/; s/^VERSION_ID=.*/VERSION_ID=\"$EMBER_VERSION\"/; s/^VERSION=.*/VERSION=\"$EMBER_VERSION\"/" "$CHROOT/etc/os-release"
 mkdir -p "$CHROOT/etc/ember"
-echo "URL=$UPDATE_URL" > "$CHROOT/etc/ember/update.conf"
+# The Store lives next to the updates: the "store" release of the same repo.
+STORE_URL="${STORE_URL:-${UPDATE_URL/\/releases\/latest\/download\//\/releases\/download\/store\/}}"
+printf 'URL=%s\nSTORE_URL=%s\n' "$UPDATE_URL" "$STORE_URL" > "$CHROOT/etc/ember/update.conf"
 rm -f "$CHROOT/etc/ember/allow-http-updates"
 [ "${ALLOW_HTTP_UPDATES:-0}" = 1 ] && touch "$CHROOT/etc/ember/allow-http-updates"   # testing only
 

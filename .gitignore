@@ -1,3 +1,5 @@
-keys/
-work/
-out/
+/keys
+/work
+/out
+*.key
+__pycache__/

@@ -1,0 +1,11 @@
+{
+  "id": "ember-dash",
+  "title": "Ember Dash",
+  "version": "1.0",
+  "author": "EMBER",
+  "genre": "Arcade",
+  "players": "1",
+  "description": "You're a little flame running through the night. Leap over puddles and falling rocks, grab sparks to keep your fire burning, and see how far you can go.",
+  "runtime": "python",
+  "entry": "main.py"
+}

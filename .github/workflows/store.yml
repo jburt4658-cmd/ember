@@ -1,0 +1,61 @@
+name: Publish EMBER Store
+
+# Runs whenever a game under store/games/ changes on the default branch (or by
+# hand from the Actions tab). Packages every game, signs the catalog, and
+# uploads it all to the "store" release, which consoles read from:
+#   https://github.com/OWNER/REPO/releases/download/store/catalog.json
+#
+# The "store" release is a pre-release on purpose: it must never become the
+# "latest" release, because that's where system updates are found.
+#
+# Needs the same UPDATE_SIGNING_KEY secret as the release workflow.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "store/**"
+      - "tools/build-store.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: store
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add signing key
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the UPDATE_SIGNING_KEY repository secret first"; exit 1; fi
+          mkdir -p keys
+          printf '%s\n' "$KEY" > keys/update.key
+          chmod 600 keys/update.key
+          diff <(openssl pkey -in keys/update.key -pubout) overlay/etc/ember/update.pub \
+            || { echo "::error::UPDATE_SIGNING_KEY doesn't match overlay/etc/ember/update.pub"; exit 1; }
+
+      - name: Package games and sign the catalog
+        run: |
+          python3 tools/build-store.py store/games out/store keys/update.key
+          rm -f keys/update.key
+
+      - name: Upload to the store release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view store >/dev/null 2>&1; then
+            gh release create store --prerelease --latest=false --title "EMBER Store" \
+              --notes "Games for the EMBER Store. Consoles download these automatically; you don't need to download anything here."
+          fi
+          # Games and covers first, catalog last: a console never sees a
+          # catalog that points at files that aren't uploaded yet.
+          gh release upload store out/store/*.ember out/store/*.png --clobber
+          gh release upload store out/store/catalog.sig out/store/catalog.json --clobber
+          echo "Store: https://github.com/${GITHUB_REPOSITORY}/releases/download/store/catalog.json"

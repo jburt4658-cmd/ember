@@ -138,11 +138,14 @@ class SystemMixin:
             return False
         busy = False
         for t in list(self.tasks):
+            seen = len(t.lines)
             if t.poll():
                 self.tasks.remove(t)
                 self.dirty = True
             else:
                 busy = True
+            if len(t.lines) != seen:
+                self.dirty = True  # new progress to show
         if self.installed and getattr(self, "auto_check_at", None) and time.monotonic() > self.auto_check_at:
             self.auto_check_at = time.monotonic() + 6 * 3600
             self.run_task(sudo("/usr/local/sbin/ember-update", "check"), on_done=self._after_auto_check)
@@ -739,6 +742,9 @@ class SystemMixin:
         if m and m.get("kind") == "update":
             self.update_action(a)
             return True
+        if m and m.get("kind") == "storegame":
+            self.store_action(a)
+            return True
         if m and m.get("locked") and a in (B, START):
             return True  # setup questions must be answered
         if self.setup and not m:
@@ -761,6 +767,8 @@ class SystemMixin:
             self.draw_keyboard(s, m)
         elif kind == "update":
             self.draw_update(s, m)
+        elif kind == "storegame":
+            self.draw_store_modal(s, m)
         else:
             return False
         return True
