@@ -33,6 +33,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # The update signing key lives in the protected "signing" environment, which
+    # only gives it to runs from the default branch (see docs/security.md).
+    environment: signing
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +50,7 @@ jobs:
         env:
           KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          if [ -z "$KEY" ]; then echo "::error::Add the UPDATE_SIGNING_KEY repository secret first"; exit 1; fi
+          if [ -z "$KEY" ]; then echo "::error::Add the UPDATE_SIGNING_KEY secret to the signing environment first (docs/security.md)"; exit 1; fi
           mkdir -p keys
           printf '%s\n' "$KEY" > keys/update.key
           chmod 600 keys/update.key
