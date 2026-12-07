@@ -9,7 +9,7 @@
   {
    "name": "Manifest",
    "result": "pass",
-   "detail": "Ash & Asphalt 1.0 (exec)"
+   "detail": "Ash & Asphalt 1.1 (exec)"
   },
   {
    "name": "Programs",
@@ -30,7 +30,7 @@
  "game": {
   "id": "ash-and-asphalt",
   "title": "Ash & Asphalt",
-  "version": "1.0",
+  "version": "1.1",
   "runtime": "exec",
   "price": null
  }
