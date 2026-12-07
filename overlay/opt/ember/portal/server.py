@@ -194,6 +194,11 @@ def install_game_zip(path):
         gid = m.get("id", "")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", gid) or m.get("runtime") not in ("python", "exec", "libretro"):
             raise ValueError("manifest.json needs a valid id and runtime")
+        if m.get("runtime") == "exec":
+            # Zips made on Windows don't keep the "program" flag: set it on the start file.
+            entry = os.path.realpath(os.path.join(tmp, str(m.get("entry", ""))))
+            if entry.startswith(os.path.realpath(tmp) + os.sep) and os.path.isfile(entry):
+                os.chmod(entry, 0o755)
         final = os.path.join(dest_root, gid)
         shutil.rmtree(final, ignore_errors=True)
         os.rename(tmp, final)

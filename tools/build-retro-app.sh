@@ -52,7 +52,9 @@ chmod 755 "$APP/run.sh"
 
 echo "==> Libraries"
 # Never bundle these: they must match the console's drivers and system.
-SKIP='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libmvec|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm|libvulkan|libwayland-.*|libX.*|libxcb.*|libxkbcommon.*|libasound|libudev|libsystemd|libdbus-1)(\.so.*|-.*)?$'
+# Only libraries EMBER itself ships are left out (other X libraries, e.g.
+# libXinerama, are bundled).
+SKIP='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libmvec|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm|libvulkan|libwayland-.*|libX11|libX11-xcb|libXau|libXdmcp|libXext|libXrender|libXrandr|libXi|libXcursor|libXfixes|libXxf86vm|libXss|libxcb.*|libxkbcommon.*|libasound|libudev|libsystemd|libdbus-1)(\.so.*|-.*)?$'
 for elf in "$APP/bin/retroarch" "$APP"/cores/*.so; do
   ldd "$elf" | awk '/=> \// {print $3}'
 done | sort -u | while read -r lib; do

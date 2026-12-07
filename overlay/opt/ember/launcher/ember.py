@@ -1076,6 +1076,21 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
         if rt == "python":
             cmd = ["python3", entry]
         elif rt == "exec":
+            # Zips made on Windows don't keep the "program" flag: set it.
+            try:
+                st = os.stat(entry)
+                if not st.st_mode & 0o100:
+                    os.chmod(entry, st.st_mode | 0o755)
+            except OSError:
+                pass
+            try:
+                with open(entry, "rb") as f:
+                    head = f.read(4)
+            except OSError:
+                head = b""
+            if head[:2] == b"MZ":
+                self.show_toast("This is a Windows game: EMBER runs Linux games (x86_64)")
+                return
             cmd = [entry]
         else:  # a homebrew ROM bundled with its emulator settings
             sysk, rom = m.get("system"), os.path.realpath(os.path.join(d, str(m.get("rom", ""))))

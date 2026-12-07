@@ -117,6 +117,7 @@ class GuideMixin:
         self.close_display()     # the game gets the GPU and the screen
         env = dict(env or os.environ, EMBER_GUIDE="1")   # games leave the Xbox button to us
         self.playing = {"title": title or "RetroArch", "retro": retro, "game": game}
+        failed = None
         try:
             log = open(os.path.join(os.path.expanduser("~"), ".local/share/ember/retroarch.log"), "w")
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd,
@@ -124,6 +125,7 @@ class GuideMixin:
         except OSError as e:
             print("launch failed:", e, file=sys.stderr)
             proc, log = None, None
+            failed = str(e.strerror or e)
         if proc:
             self.playing["proc"] = proc
             self.playing["started"] = time.monotonic()
@@ -141,12 +143,19 @@ class GuideMixin:
                     self.guide_menu(proc)
                 time.sleep(0.03)
             log.close()
+            ran = time.monotonic() - self.playing["started"]
+            failed = None
+            if proc.returncode not in (0, None) and ran < 5:
+                failed = f"error {proc.returncode}" if proc.returncode > 0 else "it crashed"
+        name = self.playing.get("title") or "The game"
         self.playing = None
         self.open_display()
         self.input.refresh()
         pygame.event.clear()
         self.input.clear()
         self.rescan()
+        if failed:
+            self.show_toast(f"{name} stopped right away ({failed}). Developer mode > Logs has details")
         self.dirty = True
 
     def _signal_game(self, proc, sig):

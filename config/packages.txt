@@ -19,6 +19,8 @@ xserver-xorg-core
 xserver-xorg-input-libinput
 xinit
 x11-xserver-utils
+# RetroArch (the Retro app) needs it
+libxinerama1
 libgl1-mesa-dri
 libegl1
 libgl1
