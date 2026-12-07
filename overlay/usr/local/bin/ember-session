@@ -2,6 +2,15 @@
 # Runs inside X: no desktop, no window manager, just the launcher.
 xset s off -dpms s noblank 2>/dev/null
 mkdir -p "$HOME/.local/share/ember"
+# Sound: a session bus plus PipeWire (with its PulseAudio and ALSA front-ends),
+# so games and RetroArch get sound on the right output.
+if command -v pipewire >/dev/null 2>&1; then
+  export DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address 2>/dev/null)"
+  pipewire >/dev/null 2>&1 &
+  sleep 0.2
+  wireplumber >/dev/null 2>&1 &
+  pipewire-pulse >/dev/null 2>&1 &
+fi
 # The launcher closes the boot splash once it has drawn; this is the fallback
 # in case it can't start at all.
 ( sleep 20; sudo -n /usr/bin/plymouth quit 2>/dev/null; xsetroot -solid '#141314' 2>/dev/null ) &

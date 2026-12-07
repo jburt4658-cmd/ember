@@ -42,6 +42,12 @@ python3-pygame
 fonts-inter
 # Sound
 alsa-utils
+# Sound server: picks the right output (speakers / headphones / HDMI), mixes
+# several programs, and gives games the PulseAudio / ALSA interfaces they expect
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
 alsa-ucm-conf
 # Boot splash
 plymouth
