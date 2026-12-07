@@ -164,8 +164,8 @@ counts time or moves things by `delta`, cap it, e.g. `delta = min(delta, 0.1)`.
 ## Making games run well
 
 Games run on the **EMBER handheld**: an AMD processor whose built-in graphics
-are roughly as fast as a **GeForce GTX 1650** desktop card. That comfortably
-runs most indie 3D games at 60 FPS, and bigger 3D games at medium settings.
+are roughly as fast as a **laptop GeForce GTX 1650**. That runs most indie 3D
+games at 60 FPS, and bigger 3D games at low to medium settings.
 It runs on a battery, though: the lighter your game, the longer the battery
 lasts and the cooler the handheld stays. Aim for **60 FPS, or at least a steady
 30**, on the handheld itself.
