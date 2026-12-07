@@ -67,7 +67,7 @@ SYSTEMS = [
     ("nes", "NES", "8-bit classics", ["nes", "famicom"],
      {".nes", ".fds", ".unf", ".unif", ".zip", ".7z"}, "nestopia_libretro.so", (214, 72, 58)),
     ("snes", "SNES", "16-bit classics", ["snes", "sfc", "superfamicom"],
-     {".sfc", ".smc", ".fig", ".swc", ".bs", ".zip", ".7z"}, "snes9x_libretro.so", (124, 92, 232)),
+     {".sfc", ".smc", ".fig", ".swc", ".bs", ".zip", ".7z"}, "bsnes_mercury_performance_libretro.so|snes9x_libretro.so", (124, 92, 232)),
     ("gba", "GBA", "Handheld", ["gba", "gameboyadvance"],
      {".gba", ".zip", ".7z"}, "mgba_libretro.so", (38, 164, 150)),
     ("psx", "PS1", "32-bit discs", ["psx", "ps1", "playstation"],
@@ -120,8 +120,12 @@ def retro_installed():
 
 
 def find_core(name):
-    p = os.path.join(retro_dir(), "cores", name)
-    return p if os.path.exists(p) else None
+    """name: a core's file name, or several separated by | (first found wins)."""
+    for n in name.split("|"):
+        p = os.path.join(retro_dir(), "cores", n)
+        if os.path.exists(p):
+            return p
+    return None
 
 
 def retro_command(extra_cfg):
@@ -1154,7 +1158,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         core = find_core(SYS[key][5])
         if not core:
             self.modal = {"title": f"{SYS[key][1]} emulator missing",
-                          "lines": [f"The {SYS[key][5].replace('_libretro.so', '')} core is not installed on this build."],
+                          "lines": [f"The {SYS[key][1]} emulator isn't installed. Update the Retro app in the Store."],
                           "options": [("OK", None)], "sel": 0}
             return
         if key == "psx" and not any(f.lower().startswith("scph") for f in self.bios_files(game)):

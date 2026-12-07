@@ -5,7 +5,7 @@
 #   tools/build-retro-app.sh OUTDIR VERSION [extra_core.so ...]
 #
 # Run on Debian 13 (trixie) with these installed:
-#   retroarch libretro-nestopia libretro-snes9x libretro-mgba libretro-core-info
+#   retroarch libretro-nestopia libretro-bsnes-mercury-performance libretro-mgba libretro-core-info
 # The GitHub workflow .github/workflows/retro-app.yml does this in a container.
 #
 # Libraries are copied from the build system, except the ones that must match
@@ -25,7 +25,7 @@ rm -rf "$APP" && mkdir -p "$APP"/{bin,lib,cores,info,licenses}
 
 echo "==> RetroArch and cores"
 install -m755 /usr/bin/retroarch "$APP/bin/retroarch"
-for c in nestopia snes9x mgba; do install -m644 "$CORE_DIR/${c}_libretro.so" "$APP/cores/"; done
+for c in nestopia bsnes_mercury_performance mgba; do install -m644 "$CORE_DIR/${c}_libretro.so" "$APP/cores/"; done
 for extra in "$@"; do install -m644 "$extra" "$APP/cores/"; done
 for so in "$APP"/cores/*.so; do
   info="/usr/share/libretro/info/$(basename "${so%.so}").info"
@@ -66,7 +66,7 @@ missing=$(LD_LIBRARY_PATH="$APP/lib" ldd "$APP/bin/retroarch" "$APP"/cores/*.so 
 [ -z "$missing" ] || { echo "Missing libraries:"; echo "$missing"; exit 1; }
 
 echo "==> Licenses"
-for pkg in retroarch libretro-nestopia libretro-snes9x libretro-mgba; do
+for pkg in retroarch libretro-nestopia libretro-bsnes-mercury-performance libretro-mgba; do
   [ -f "/usr/share/doc/$pkg/copyright" ] && cp "/usr/share/doc/$pkg/copyright" "$APP/licenses/$pkg.copyright"
 done
 cat > "$APP/licenses/README.txt" <<EOF
@@ -74,13 +74,13 @@ The Retro app bundles free and open-source software:
 
   RetroArch          GPLv3          https://www.retroarch.com
   Nestopia UE core   GPLv2+         https://github.com/libretro/nestopia
-  Snes9x core        Snes9x license (free for non-commercial use) https://github.com/libretro/snes9x
+  bsnes-mercury core GPLv3+         https://github.com/libretro/bsnes-mercury
   mGBA core          MPL 2.0        https://github.com/libretro/mgba
   PCSX ReARMed core  GPLv2          https://github.com/libretro/pcsx_rearmed  (if included)
 
 The binaries come from Debian 13 (trixie) packages; their source code is at
 https://sources.debian.org/ (packages retroarch, libretro-nestopia,
-libretro-snes9x, libretro-mgba). Bundled libraries are listed in lib/ and come
+bsnes-mercury, libretro-mgba). Bundled libraries are listed in lib/ and come
 from Debian too. The *.copyright files here are Debian's license statements.
 EOF
 
