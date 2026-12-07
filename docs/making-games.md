@@ -34,6 +34,8 @@ my-game/
 
 - `id`: letters, numbers and `-` only; must match the folder name.
 - `version`: bump it when you publish a change, and consoles will offer an update.
+- `price` (optional): makes it a paid game, e.g. `"price": "4.99"` (pounds).
+  See **Paid games** below.
 - `runtime`:
   - `python`: runs `entry` with Python 3 and pygame (built into EMBER).
   - `exec`: runs `entry` as a Linux x86-64 program. Use it for games exported
@@ -143,6 +145,21 @@ quit) over your game.
 
 **Sound** works through PulseAudio or ALSA, which Godot and Unity use by default.
 
+**Touchscreen**: the EMBER handheld has a 6.2-inch touchscreen. Touches reach
+your game as normal touch events (Godot: `InputEventScreenTouch` /
+`InputEventScreenDrag`; most engines also turn a tap into a mouse click).
+Touch is optional: make sure everything also works with a controller, since
+consoles plugged into a TV won't have one.
+
+**Small screen**: on 6.2 inches, text smaller than about 24 px at 1080p is hard
+to read. Keep important text and buttons big, and test on the handheld itself.
+
+**The Xbox button and the sidebar**: pressing the Xbox button pauses your game
+(EMBER stops the process) and opens EMBER's sidebar. When the player resumes,
+your game carries on where it was. It may have missed a few seconds of real
+time, so if it counts time, use the engine's frame delta, capped to a sensible
+maximum (Godot's `delta` already is).
+
 ## Making games run well
 
 EMBER runs on everyday PCs, often old laptops with built-in graphics, not
@@ -210,7 +227,10 @@ fewer pedestrians and parked cars.
 
 Emulation isn't built into EMBER: it's the **Retro** app in the Store
 (RetroArch, its NES/SNES/GBA/PS1 cores, controller profiles and settings,
-bundled with the libraries they need). It's built by the **Build Retro app**
+bundled with the libraries they need). The emulators are Nestopia (NES),
+bsnes-mercury (SNES), mGBA (GBA) and PCSX ReARMed (PS1), all free software that
+can ship in a product that's sold; the workflow only uses Debian's main archive
+so a non-free one can't slip in. It's built by the **Build Retro app**
 workflow (Actions tab), which packages it in a Debian 13 container, compiles
 the PS1 core, uploads it to the store release and refreshes the catalog. Run it
 again with a higher version to ship an update. The sources are in
@@ -225,5 +245,19 @@ again with a higher version to ship an update. The sources are in
    release. Consoles see it the next time they open the Store tab.
 
 To update a game, change it, bump `version` in its manifest, and push.
+
+### Paid games
+
+Add `"price": "4.99"` to the manifest. When the Store is published, the game's
+package is encrypted, so it can't be downloaded and played from the web or
+copied to another console.
+
+- **Kickstarter backers** choose one paid game free: it shows as
+  **FREE FOR BACKERS** on their console. How backer consoles are set up at the
+  factory is in [backer-units.md](backer-units.md).
+- **Everyone else** sees the price and "Coming soon": buying games isn't
+  available yet.
+- Test a paid game before you price it: sideload it through the Device Portal
+  (sideloaded games are never locked), then add the price and publish.
 
 `tools/make-covers.py` shows how the example covers were drawn.
