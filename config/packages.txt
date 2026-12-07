@@ -33,6 +33,9 @@ libglu1-mesa
 libgles2
 libxkbcommon-x11-0
 libcurl4t64
+# AppImage games (most AppImages need FUSE 2 to mount themselves)
+libfuse2t64
+fuse3
 # Paid games: licences and unlocking (ember-licence)
 python3-cryptography
 libegl1
