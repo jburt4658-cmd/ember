@@ -14,6 +14,10 @@ import time
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
+# Smooth (not blocky) scaling of the 1280x720 canvas up to the screen's size.
+os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
+# Keep hearing the controllers while a game has the screen (for the Xbox button).
+os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 import pygame  # noqa: E402
 
 from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
@@ -22,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from system import SystemMixin  # noqa: E402
 from store import StoreMixin  # noqa: E402
 from firstrun import FirstRunMixin  # noqa: E402
+from guide import GuideMixin  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -52,6 +57,9 @@ TEXT_DIM = (160, 152, 146)
 TEXT_FAINT = (105, 99, 95)
 EMBER = (255, 112, 40)
 EMBER_HOT = (255, 170, 60)
+DARK = (25, 20, 18)
+# Controller button colours for the on-screen hints.
+BTN_COLOURS = {"A": (92, 176, 66), "B": (218, 66, 56), "X": (52, 124, 222), "Y": (236, 184, 44)}
 
 SYSTEMS = [
     # key, label, subtitle, folders, extensions, core, colour
@@ -136,6 +144,11 @@ def retro_command(extra_cfg):
         f.write(f'system_directory = "{os.path.join(HOME, "bios")}"\n')
         f.write(f'savefile_directory = "{os.path.join(HOME, "saves")}"\n')
         f.write(f'savestate_directory = "{os.path.join(HOME, "saves", "states")}"\n')
+        # The Xbox button opens EMBER's sidebar (not RetroArch's menu); the
+        # sidebar talks to RetroArch through its local command port.
+        f.write('input_menu_toggle_btn = "127"\n')
+        f.write('network_cmd_enable = "true"\n')
+        f.write('network_cmd_port = "55355"\n')
         for k, v in (extra_cfg or {}).items():
             f.write(f'{k} = "{v}"\n')
     return [os.path.join(app, "run.sh"), "--config", cfg, "--appendconfig", paths]
@@ -519,7 +532,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -620,13 +633,150 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         bg = pygame.Surface((W, H))
         for y in range(H):
             pygame.draw.line(bg, mix(BG_TOP, BG_BOTTOM, y / H), (0, y), (W, y))
-        # Soft ember glow in the bottom-left corner.
+        # Soft glows: ember in the bottom-left, a faint warm light top-right.
         glow = pygame.Surface((W, H), pygame.SRCALPHA)
+        for r in range(620, 0, -8):
+            a = int(30 * (1 - r / 620) ** 1.7)
+            pygame.draw.circle(glow, (*EMBER, a), (40, H + 120), r)
         for r in range(520, 0, -8):
-            a = int(26 * (1 - r / 520) ** 1.6)
-            pygame.draw.circle(glow, (*EMBER, a), (60, H + 80), r)
+            a = int(12 * (1 - r / 520) ** 1.8)
+            pygame.draw.circle(glow, (*EMBER_HOT, a), (W - 60, -140), r)
         bg.blit(glow, (0, 0))
+        self.vignette(bg)
         return bg
+
+    def vignette(self, surf, strength=120):
+        """Darken the edges a little (cheap: one small blurred mask, scaled up)."""
+        v = pygame.Surface((64, 36), pygame.SRCALPHA)
+        for i in range(18):
+            a = int(strength * (1 - i / 18) ** 2.2)
+            pygame.draw.rect(v, (0, 0, 0, a), (i, i, 64 - 2 * i, 36 - 2 * i), 1, border_radius=max(1, 10 - i // 2))
+        surf.blit(pygame.transform.smoothscale(v, (W, H)), (0, 0))
+
+    # ---- polish helpers -----------------------------------------------------
+    def shadow(self, size, radius=14, spread=18, alpha=150):
+        """A soft drop shadow for a rounded box of this size (cached)."""
+        w, h = (size[0] // 4) * 4, (size[1] // 4) * 4
+        key = (w, h, radius, spread, alpha)
+        cache = self.__dict__.setdefault("shadow_cache", {})
+        surf = cache.get(key)
+        if surf is None:
+            pw, ph = w + spread * 2, h + spread * 2
+            small = pygame.Surface((max(4, pw // 6), max(4, ph // 6)), pygame.SRCALPHA)
+            k = small.get_width() / pw
+            pygame.draw.rect(small, (0, 0, 0, alpha),
+                             (int(spread * k), int(spread * k), max(1, int(w * k)), max(1, int(h * k))),
+                             border_radius=max(1, int(radius * k)))
+            surf = pygame.transform.smoothscale(pygame.transform.smoothscale(small, (pw // 2, ph // 2)), (pw, ph))
+            if len(cache) > 240:
+                cache.clear()
+            cache[key] = surf
+        return surf
+
+    def blit_shadow(self, s, r, radius=14, lift=0.0):
+        sh = self.shadow(r.size, radius)
+        s.blit(sh, (r.centerx - sh.get_width() // 2, r.centery - sh.get_height() // 2 + 8 + int(6 * lift)))
+
+    def draw_card(self, s, r, radius=20, top=(46, 42, 41), bottom=(31, 28, 28)):
+        """A raised panel (pop-ups): shadow, gradient fill, hairline border."""
+        sh = self.shadow(r.size, radius, spread=34, alpha=200)
+        s.blit(sh, (r.centerx - sh.get_width() // 2, r.centery - sh.get_height() // 2 + 12))
+        self.draw_panel(s, r, top, bottom, radius)
+        pygame.draw.rect(s, (74, 67, 64), r, 1, border_radius=radius)
+        pygame.draw.line(s, (88, 80, 76), (r.left + radius, r.top + 1), (r.right - radius, r.top + 1))
+
+    def backdrop_for(self, g):
+        """The Home screen's backdrop: the game's art, heavily blurred and dimmed."""
+        key = ("backdrop", g["path"])
+        surf = self.art_cache.get(key)
+        if surf is not None:
+            return surf
+        src = None
+        if g.get("cover"):
+            try:
+                src = pygame.image.load(g["cover"]).convert(self.screen)
+            except pygame.error:
+                src = None
+        if src is None:
+            src = self.game_art(g, (320, 180), hero=True)
+        tiny = pygame.transform.smoothscale(pygame.transform.smoothscale(src, (48, 27)), (16, 9))
+        big = pygame.transform.smoothscale(pygame.transform.smoothscale(tiny, (160, 90)), (W, H))
+        surf = pygame.Surface((W, H))
+        surf.blit(big, (0, 0))
+        dim = pygame.Surface((W, H), pygame.SRCALPHA)
+        for y in range(H):
+            a = int(115 + 125 * (y / H) ** 0.9)
+            pygame.draw.line(dim, (*BG_TOP, a), (0, y), (W, y))
+        surf.blit(dim, (0, 0))
+        self.vignette(surf, 150)
+        self.art_cache[key] = surf
+        return surf
+
+    def update_backdrop(self):
+        """Pick the backdrop for what's selected on Home; crossfade when it changes."""
+        bd = self.__dict__.setdefault("bd", {"cur": None, "prev": None, "t": 1.0, "key": None, "vis": 0.0})
+        g = None
+        if self.tab == 0 and not self.setup:
+            cur = self.current()
+            if cur and cur.kind in ("hero", "game"):
+                g = cur.data["game"]
+            else:
+                recent = self.recent_games()
+                g = recent[0] if recent else None
+        if self.tab != 0:
+            return
+        key = g["path"] if g else None
+        if key != bd["key"]:
+            bd["prev"] = bd["cur"] if bd["t"] > 0.5 else bd["prev"]
+            bd["cur"] = self.backdrop_for(g) if g else None
+            bd["key"], bd["t"] = key, 0.0
+
+    def draw_backdrop(self, s):
+        s.blit(self.bg, (0, 0))
+        bd = getattr(self, "bd", None)
+        if not bd or bd["vis"] <= 0.01:
+            return
+        vis = bd["vis"]
+        if bd["prev"] is not None and bd["t"] < 1.0:
+            bd["prev"].set_alpha(int(255 * vis * (1 - bd["t"]) if bd["cur"] is None else 255 * vis))
+            s.blit(bd["prev"], (0, 0))
+        if bd["cur"] is not None:
+            bd["cur"].set_alpha(int(255 * vis * bd["t"]))
+            s.blit(bd["cur"], (0, 0))
+
+    def check_screen(self):
+        """Follow the screen if its resolution changed (a screen plugged in/out)."""
+        if os.environ.get("EMBER_WINDOWED") == "1" or self.window is None:
+            return
+        try:
+            want = tuple(pygame.display.get_desktop_sizes()[0])
+        except (pygame.error, IndexError, AttributeError):
+            return
+        if tuple(self.window.size) != want:
+            self.window.size = want
+            self.window.position = (0, 0)
+            self.dirty = True
+
+    def system_label(self, key):
+        return SYS[key][1] if key in SYS else key
+
+    def check_online(self):
+        online = False
+        try:
+            for name in os.listdir("/sys/class/net"):
+                if name == "lo":
+                    continue
+                try:
+                    if open(f"/sys/class/net/{name}/operstate").read().strip() == "up":
+                        online = True
+                        break
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        if online != getattr(self, "online", None):
+            self.online = online
+            self.dirty = True
 
     def rescan(self, announce=False):
         self.mount_sig = mounts_signature()
@@ -643,7 +793,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         self.dirty = True
 
     def show_toast(self, text):
-        self.toast = [text, time.monotonic() + 2.6]
+        self.toast = [text, time.monotonic() + 2.6, time.monotonic()]
         self.dirty = True
 
     # ---- layout -----------------------------------------------------------
@@ -809,7 +959,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             key = it.data["key"]
             if key == "ra":
                 if retro_installed():
-                    self.run_external(retro_command({}) + ["--menu"], title="Retro settings")
+                    self.run_external(retro_command({}) + ["--menu"], title="Retro settings", retro=True)
                 else:
                     self.open_store_item("retro")
             elif key == "help":
@@ -937,7 +1087,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         self.recents.played(game)
         self.build()
         self.focus[0] = 0
-        self.run_external(cmd, title=game["title"], env=env, cwd=d)
+        self.run_external(cmd, title=game["title"], env=env, cwd=d, retro=rt not in ("python", "exec"), game=game)
 
     def launch(self, game):
         key = game["system"]
@@ -972,7 +1122,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         self.recents.played(game)
         self.build()
         self.focus[0] = 0
-        self.run_external(cmd + ["-f", "-L", core, game["path"]], title=game["title"])
+        self.run_external(cmd + ["-f", "-L", core, game["path"]], title=game["title"], retro=True, game=game)
 
     def bios_files(self, game):
         out = []
@@ -982,25 +1132,6 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
                 if os.path.isdir(d):
                     out += os.listdir(d)
         return out
-
-    def run_external(self, cmd, title=None, env=None, cwd=None):
-        self.draw_message(f"Starting {title}…" if title else "Opening RetroArch…")
-        pygame.time.wait(250)
-        self.close_display()
-        pygame.display.quit()  # free the GPU and screen for the emulator
-        try:
-            log = open(os.path.join(LOCAL_DATA, "retroarch.log"), "w")
-            subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd)
-            log.close()
-        except OSError as e:
-            print("launch failed:", e, file=sys.stderr)
-        pygame.display.init()
-        self.open_display()
-        self.input.refresh()
-        pygame.event.clear()
-        self.input.clear()
-        self.rescan()
-        self.dirty = True
 
     # ---- loop -------------------------------------------------------------
     def ensure_visible(self):
@@ -1076,6 +1207,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             now = time.monotonic()
             if now - self.last_poll > 2.0:
                 self.last_poll = now
+                self.check_screen()
+                self.check_online()
                 if mounts_signature() != self.mount_sig and not self.setup:
                     self.rescan()   # announces only if the number of games changed
             minute = time.strftime("%H:%M")
@@ -1113,6 +1246,31 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         if self.tab_anim < 1.0:
             self.tab_anim = min(1.0, self.tab_anim + 0.12)
             moving = True
+        # Home backdrop crossfade, and fading it in/out when changing tabs.
+        self.update_backdrop()
+        bd = self.bd
+        if bd["t"] < 1.0:
+            bd["t"] = min(1.0, bd["t"] + 0.07)
+            moving = True
+        vis_target = 1.0 if (self.tab == 0 and not self.setup) else 0.0
+        if abs(bd["vis"] - vis_target) > 0.01:
+            bd["vis"] = lerp(bd["vis"], vis_target, 0.18)
+            moving = True
+        else:
+            bd["vis"] = vis_target
+        # Tab highlight sliding along the top bar.
+        tx, tw = self.tab_rects()[self.tab]
+        pill = self.__dict__.setdefault("tab_pill", [float(tx), float(tw)])
+        if abs(pill[0] - tx) > 0.5 or abs(pill[1] - tw) > 0.5:
+            pill[0], pill[1] = lerp(pill[0], tx, 0.3), lerp(pill[1], tw, 0.3)
+            moving = True
+        else:
+            pill[0], pill[1] = tx, tw
+        # Toast sliding in / fading out.
+        if self.toast:
+            age, left = time.monotonic() - self.toast[2], self.toast[1] - time.monotonic()
+            if age < 0.35 or left < 0.35:
+                moving = True
         return moving
 
     # ---- drawing ----------------------------------------------------------
@@ -1140,7 +1298,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
 
     def draw(self):
         s = self.screen
-        s.blit(self.bg, (0, 0))
+        self.draw_backdrop(s)
         if self.setup:
             self.draw_setup(s)
             if self.modal and not self.draw_system_modal(s, self.modal):
@@ -1156,7 +1314,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         if self.tab == 0:
             label = "Recently played" if self.recent_games() else ("Your games" if any(g["system"] == "ember" for g in self.games) else "")
             if label:
-                self.text(page, label, (60 + dx, 452), 20, TEXT_DIM, "SemiBold")
+                r = self.text(page, label, (60 + dx, 452), 20, TEXT, "Bold")
+                pygame.draw.rect(page, EMBER, (r.left, r.bottom + 5, 22, 3), border_radius=2)
         if self.tab == 2:
             self.draw_store_header(page, dx)
         if self.tab == 1 and not self.library_games():
@@ -1177,50 +1336,108 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         if self.modal and not self.draw_system_modal(s, self.modal):
             self.draw_modal(s, self.modal)
 
+    def tab_rects(self):
+        """(x, width) of each tab's label in the top bar (fixed: computed once)."""
+        if not hasattr(self, "_tab_rects"):
+            f = self.fonts.get(21, "Bold")
+            x, out = 262, []
+            for name in self.TABS:
+                w = f.size(name)[0]
+                out.append((x, w))
+                x += w + 46
+            self._tab_rects = out
+        return self._tab_rects
+
     def draw_topbar(self, s):
         self.draw_logo(s, (60, 24))
-        x = 260
+        # Sliding highlight behind the selected tab.
+        px, pw = getattr(self, "tab_pill", None) or self.tab_rects()[self.tab]
+        pill = pygame.Surface((int(pw) + 36, 42), pygame.SRCALPHA)
+        pygame.draw.rect(pill, (255, 255, 255, 26), pill.get_rect(), border_radius=21)
+        pygame.draw.rect(pill, (255, 255, 255, 30), pill.get_rect(), 1, border_radius=21)
+        s.blit(pill, (int(px) - 18, 20))
         for i, name in enumerate(self.TABS):
+            x, w = self.tab_rects()[i]
             active = i == self.tab
-            r = self.text(s, name, (x, 41), 22, TEXT if active else TEXT_FAINT, "Bold" if active else "SemiBold", "midleft")
-            if active:
-                pygame.draw.rect(s, EMBER, (r.left, r.bottom + 6, r.width, 3), border_radius=2)
-            x = r.right + 36
-        self.text(s, time.strftime("%H:%M"), (W - 60, 41), 22, TEXT, "SemiBold", "midright")
+            self.text(s, name, (x, 41), 21, TEXT if active else TEXT_FAINT, "Bold", "midleft")
+        # Right: status icons, then the date and time.
+        r = self.text(s, time.strftime("%H:%M"), (W - 60, 41), 24, TEXT, "Bold", "midright")
+        d = self.text(s, time.strftime("%a %d %b").replace(" 0", " "), (r.left - 14, 42), 17, TEXT_DIM, "SemiBold", "midright")
+        x = d.left - 34
+        pygame.draw.line(s, (70, 64, 62), (x + 20, 30), (x + 20, 52), 1)
+        # Controller.
         n = self.input.pad_count
-        cx = W - 160
         col = TEXT if n else TEXT_FAINT
-        pygame.draw.rect(s, col, (cx - 16, 33, 32, 17), 2, border_radius=8)
-        pygame.draw.circle(s, col, (cx - 7, 41), 2)
-        pygame.draw.circle(s, col, (cx + 7, 41), 2)
+        cx = x - 18
+        pygame.draw.rect(s, col, (cx - 15, 33, 30, 17), 2, border_radius=8)
+        pygame.draw.line(s, col, (cx - 9, 41), (cx - 3, 41), 2)
+        pygame.draw.line(s, col, (cx - 6, 38), (cx - 6, 44), 2)
+        pygame.draw.circle(s, col, (cx + 7, 39), 2)
+        pygame.draw.circle(s, col, (cx + 9, 44), 2)
         if n > 1:
-            self.text(s, str(n), (cx + 22, 41), 16, col, "SemiBold", "midleft")
+            self.text(s, str(n), (cx + 19, 46), 13, col, "Bold", "midleft")
+        # Network.
+        wx, wy = cx - 44, 48
+        online = getattr(self, "online", False)
+        col = TEXT if online else TEXT_FAINT
+        for i in range(3):
+            rr = 6 + i * 6
+            pygame.draw.arc(s, col, (wx - rr, wy - rr, rr * 2, rr * 2), 0.8, 2.35, 2)
+        pygame.draw.circle(s, col, (wx, wy - 1), 2)
+        if not online:
+            pygame.draw.line(s, (200, 90, 70), (wx - 11, wy - 17), (wx + 9, wy + 1), 2)
+
+    def draw_button_glyph(self, s, btn, pos):
+        """A controller button: coloured circle for A/B/X/Y, a dark pill otherwise.
+        Returns its rect."""
+        x, y = pos
+        if btn in BTN_COLOURS:
+            r = pygame.Rect(x, y - 12, 24, 24)
+            pygame.draw.circle(s, BTN_COLOURS[btn], r.center, 12)
+            pygame.draw.circle(s, mix(BTN_COLOURS[btn], (255, 255, 255), 0.3), r.center, 12, 1)
+            self.text(s, btn, (r.centerx, r.centery), 14, (255, 255, 255), "ExtraBold", "center")
+            return r
+        f = self.fonts.get(13, "Bold")
+        r = pygame.Rect(x, y - 11, f.size(btn)[0] + 16, 22)
+        pygame.draw.rect(s, (62, 57, 55), r, border_radius=11)
+        pygame.draw.rect(s, (88, 81, 78), r, 1, border_radius=11)
+        self.text(s, btn, r.center, 13, TEXT, "Bold", "center")
+        return r
 
     def draw_hints(self, s):
-        hints = [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs"), ("Start", "Power")]
-        x = 60
-        y = H - 34
+        hints = [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs"), ("Menu", "Power")]
+        x, y = 60, H - 34
         for btn, label in hints:
-            f = self.fonts.get(15, "Bold")
-            bw = f.size(btn)[0] + 14
-            pygame.draw.rect(s, PANEL_HI, (x, y - 11, bw, 22), border_radius=11)
-            self.text(s, btn, (x + bw // 2, y), 15, TEXT, "Bold", "center")
-            r = self.text(s, label, (x + bw + 8, y), 16, TEXT_DIM, "Medium", "midleft")
-            x = r.right + 26
+            br = self.draw_button_glyph(s, btn, (x, y))
+            r = self.text(s, label, (br.right + 9, y), 16, TEXT_DIM, "SemiBold", "midleft")
+            x = r.right + 28
+        self.text(s, f"EMBER {VERSION}", (W - 60, y), 14, TEXT_FAINT, "SemiBold", "midright")
 
     def item_rect(self, it, dx):
         r = it.rect.move(dx, -int(self.scroll) if (self.tab in (1, 2) and it.scroll) else 0)
-        grow = it.focus_t * 0.045
-        return r.inflate(int(r.width * grow), int(r.height * grow))
+        grow = it.focus_t * 0.05
+        r = r.inflate(int(r.width * grow), int(r.height * grow))
+        return r.move(0, -int(4 * it.focus_t))   # selected tiles lift a little
 
     def draw_focus(self, s, r, t, radius=14):
+        """Drop shadow for every tile; for the selected one an ember glow and a
+        bright ring around it."""
+        self.blit_shadow(s, r, radius, t)
         if t <= 0.01:
             return
-        glow = pygame.Surface((r.width + 40, r.height + 40), pygame.SRCALPHA)
-        for i in range(10, 0, -2):
-            pygame.draw.rect(glow, (*EMBER, int(10 * t * (11 - i) / 10)), (20 - i * 2, 20 - i * 2, r.width + i * 4, r.height + i * 4), border_radius=radius + i * 2)
-        s.blit(glow, (r.left - 20, r.top - 20))
-        pygame.draw.rect(s, mix(PANEL, EMBER, t), r.inflate(8, 8), 4, border_radius=radius + 4)
+        key = ("glow", (r.width // 4) * 4, (r.height // 4) * 4, radius)
+        glow = self.art_cache.get(key)
+        if glow is None:
+            pad = 28
+            small = pygame.Surface(((r.width + pad * 2) // 4, (r.height + pad * 2) // 4), pygame.SRCALPHA)
+            pygame.draw.rect(small, (*EMBER, 120), (pad // 4 - 1, pad // 4 - 1, r.width // 4 + 2, r.height // 4 + 2),
+                             border_radius=max(2, radius // 4 + 2))
+            glow = pygame.transform.smoothscale(small, (r.width + pad * 2, r.height + pad * 2))
+            self.art_cache[key] = glow
+        glow.set_alpha(int(255 * t))
+        s.blit(glow, (r.centerx - glow.get_width() // 2, r.centery - glow.get_height() // 2 + 4))
+        ring = r.inflate(12, 12)
+        pygame.draw.rect(s, mix((40, 36, 36), (255, 244, 236), t), ring, 3, border_radius=radius + 6)
 
     def draw_item(self, s, it, dx):
         r = self.item_rect(it, dx)
@@ -1248,6 +1465,17 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
                 self.text(s, "CONTINUE", (r.left + 28, r.bottom - 112), 16, EMBER_HOT, "Bold")
                 self.text(s, fit_text(self.fonts.get(36, "ExtraBold"), g["title"], r.width - 56), (r.left + 28, r.bottom - 90), 36, TEXT, "ExtraBold")
                 self.text(s, SYS[g["system"]][1], (r.left + 28, r.bottom - 42), 18, TEXT_DIM, "SemiBold")
+                b = pygame.Rect(0, 0, 124, 42)
+                b.bottomright = (r.right - 24, r.bottom - 26)
+                if t > 0.5:
+                    pygame.draw.rect(s, (245, 240, 235), b, border_radius=21)
+                else:
+                    pill = pygame.Surface(b.size, pygame.SRCALPHA)
+                    pygame.draw.rect(pill, (255, 255, 255, 40), pill.get_rect(), border_radius=21)
+                    s.blit(pill, b)
+                pygame.draw.polygon(s, DARK if t > 0.5 else TEXT,
+                                    [(b.left + 24, b.centery - 8), (b.left + 24, b.centery + 8), (b.left + 37, b.centery)])
+                self.text(s, "Play", (b.left + 50, b.centery), 19, DARK if t > 0.5 else TEXT, "Bold", "midleft")
         elif k == "welcome":
             self.draw_panel(s, r, (60, 40, 32), (34, 30, 30))
             self.draw_logo(s, (r.left + 32, r.top + 34), 30)
@@ -1445,17 +1673,30 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             pygame.draw.line(s, col, (x + 19, y - 2), (x + 19, y + 18), 4)
 
     def draw_toast(self, s, text):
+        now = time.monotonic()
+        age = now - self.toast[2] if self.toast and len(self.toast) > 2 else 1.0
+        left = self.toast[1] - now if self.toast else 1.0
+        e = 1 - (1 - min(1.0, age / 0.35)) ** 3
+        fade = max(0.0, min(1.0, left / 0.35))
         f = self.fonts.get(18, "SemiBold")
-        w = f.size(text)[0] + 48
-        r = pygame.Rect(0, 0, w, 46)
-        r.midtop = (W // 2, 86)
-        pygame.draw.rect(s, (48, 42, 40), r, border_radius=23)
-        pygame.draw.rect(s, EMBER, r, 2, border_radius=23)
-        self.text(s, text, r.center, 18, TEXT, "SemiBold", "center")
+        w = f.size(text)[0] + 70
+        r = pygame.Rect(0, 0, w, 48)
+        r.midtop = (W // 2, int(60 + 26 * e))
+        layer = pygame.Surface((w + 80, 120), pygame.SRCALPHA)
+        lr = r.move(-r.left + 40, -r.top + 30)
+        sh = self.shadow(r.size, 24, spread=20, alpha=170)
+        layer.blit(sh, (lr.centerx - sh.get_width() // 2, lr.centery - sh.get_height() // 2 + 8))
+        pygame.draw.rect(layer, (50, 45, 43), lr, border_radius=24)
+        pygame.draw.rect(layer, (84, 76, 72), lr, 1, border_radius=24)
+        pygame.draw.circle(layer, EMBER, (lr.left + 26, lr.centery), 6)
+        img = self.fonts.render(text, 18, TEXT, "SemiBold")
+        layer.blit(img, img.get_rect(midleft=(lr.left + 44, lr.centery)))
+        layer.set_alpha(int(255 * e * fade))
+        s.blit(layer, (r.left - 40, r.top - 30))
 
     def draw_modal(self, s, m):
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((0, 0, 0, 170))
+        shade.fill((8, 6, 6, 175))
         s.blit(shade, (0, 0))
         wide = m.get("wide")
         pw = 820 if wide else 520
@@ -1463,8 +1704,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         ph = 110 + len(lines) * 28 + len(m["options"]) * 58 + 20
         r = pygame.Rect(0, 0, pw, ph)
         r.center = (W // 2, H // 2)
-        pygame.draw.rect(s, (36, 33, 33), r, border_radius=18)
-        pygame.draw.rect(s, (64, 58, 56), r, 2, border_radius=18)
+        self.draw_card(s, r)
         self.text(s, m["title"], (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
         y = r.top + 84
         for ln in lines:
@@ -1475,8 +1715,10 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             o = pygame.Rect(r.left + 30, y, pw - 60, 48)
             sel = i == m["sel"]
             hot = (226, 74, 58) if m.get("danger") == i else EMBER
-            pygame.draw.rect(s, hot if sel else PANEL_HI, o, border_radius=12)
-            self.text(s, label, (o.left + 20, o.centery), 20, (25, 20, 18) if sel else TEXT, "Bold", "midleft")
+            pygame.draw.rect(s, hot if sel else (56, 51, 50), o, border_radius=12)
+            if sel:
+                pygame.draw.rect(s, mix(hot, (255, 255, 255), 0.35), o, 1, border_radius=12)
+            self.text(s, label, (o.left + 20, o.centery), 20, DARK if sel else TEXT, "Bold", "midleft")
             y += 58
 
 

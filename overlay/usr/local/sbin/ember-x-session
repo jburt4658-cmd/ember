@@ -1,6 +1,10 @@
 #!/bin/sh
 # First client of the EMBER X server (runs as root): let the console user in,
 # then run the dashboard session as that user.
+# Every screen shows the same picture, at the biggest screen's resolution
+# (and again whenever a screen is plugged in or out).
+/usr/local/sbin/ember-displays apply >/dev/null 2>&1
+/usr/local/sbin/ember-displays watch --no-initial >/dev/null 2>&1 &
 # Same colour as the boot splash, first thing: no black flash while the
 # dashboard loads.
 xsetroot -solid '#141314' >/dev/null 2>&1

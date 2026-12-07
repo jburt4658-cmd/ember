@@ -1,0 +1,5 @@
+# Let the dashboard and games read controllers directly (SDL's HIDAPI drivers):
+# needed for the Xbox button (the guide) over Bluetooth, rumble and battery.
+# Microsoft (045E): Xbox controllers, USB and Bluetooth.
+KERNEL=="hidraw*", ATTRS{idVendor}=="045e", MODE="0660", GROUP="input"
+KERNEL=="hidraw*", KERNELS=="*045E:*", MODE="0660", GROUP="input"

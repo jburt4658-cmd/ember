@@ -154,8 +154,9 @@ class Game:
                     pygame.CONTROLLER_BUTTON_DPAD_UP: "up", pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
                     pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left", pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
                 }.get(ev.button)
-                if ev.button == pygame.CONTROLLER_BUTTON_GUIDE and t == pygame.CONTROLLERBUTTONDOWN:
-                    self._running = False
+                if ev.button == pygame.CONTROLLER_BUTTON_GUIDE and t == pygame.CONTROLLERBUTTONDOWN \
+                        and os.environ.get("EMBER_GUIDE") != "1":
+                    self._running = False   # (on EMBER the Xbox button opens the sidebar instead)
                 if a:
                     self._down(a) if t == pygame.CONTROLLERBUTTONDOWN else self._up(a)
             elif t == pygame.CONTROLLERAXISMOTION:

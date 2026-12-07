@@ -886,12 +886,11 @@ class SystemMixin:
 
     def modal_frame(self, s, w, h, title):
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((0, 0, 0, 170))
+        shade.fill((8, 6, 6, 175))
         s.blit(shade, (0, 0))
         r = pygame.Rect(0, 0, w, h)
         r.center = (W // 2, H // 2)
-        pygame.draw.rect(s, (36, 33, 33), r, border_radius=18)
-        pygame.draw.rect(s, (64, 58, 56), r, 2, border_radius=18)
+        self.draw_card(s, r)
         self.text(s, title, (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
         return r
 

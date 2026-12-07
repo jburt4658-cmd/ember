@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""EMBER screens: show the same picture on every connected screen.
+
+The screen with the biggest native resolution sets the picture size. Every
+other screen runs at its own native mode and shows that picture scaled to fit,
+with black bars when its shape differs, so nothing is stretched or cut off.
+
+  ember-displays apply     set up the screens now
+  ember-displays watch     set them up, then again whenever a screen is
+                           plugged in or out (runs for the whole session)
+  ember-displays status    print what's connected
+
+Runs inside the EMBER X session (DISPLAY=:0).
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+LOG = "/run/ember-displays.log"
+
+
+def log(msg):
+    try:
+        with open(LOG, "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def query():
+    """Connected outputs: {name: {"modes": [(w, h, hz, preferred)], "current": (w, h) or None}}."""
+    out = subprocess.run(["xrandr", "--query"], capture_output=True, text=True, timeout=15).stdout
+    outputs, cur = {}, None
+    for line in out.splitlines():
+        m = re.match(r"^(\S+) (connected|disconnected)", line)
+        if m:
+            cur = None
+            if m.group(2) == "connected":
+                geo = re.search(r" (\d+)x(\d+)\+\d+\+\d+", line)
+                cur = outputs[m.group(1)] = {"modes": [], "current": (int(geo[1]), int(geo[2])) if geo else None,
+                                             "line": line}
+            else:
+                outputs.setdefault("_off", []).append(m.group(1))
+            continue
+        if cur is not None:
+            m = re.match(r"^\s+(\d+)x(\d+)i?\s+(.*)$", line)
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if "i" in line.split()[0][-1:]:
+                    continue   # interlaced modes: skip
+                for rate in re.finditer(r"([\d.]+)([* ]?)(\+?)", m.group(3)):
+                    cur["modes"].append((w, h, float(rate.group(1)), rate.group(3) == "+"))
+    return outputs
+
+
+def native(modes):
+    """The screen's own resolution: its preferred mode, else its biggest."""
+    pref = [m for m in modes if m[3]]
+    if pref:
+        w, h = pref[0][:2]
+        same = [m for m in modes if m[:2] == (w, h)]
+        return max(same, key=lambda m: (m[3], m[2]))   # the preferred refresh rate
+    # Biggest, then a sensible refresh rate (60 Hz-ish over odd ones).
+    return max(modes, key=lambda m: (m[0] * m[1], -abs(m[2] - 60)))
+
+
+def plan(outputs):
+    screens = {n: o for n, o in outputs.items() if n != "_off" and o["modes"]}
+    if not screens:
+        return None
+    nat = {n: native(o["modes"]) for n, o in screens.items()}
+    # The main screen: the biggest native resolution (then the highest refresh).
+    main = max(nat, key=lambda n: (nat[n][0] * nat[n][1], nat[n][2]))
+    W, H = nat[main][:2]
+    args = ["xrandr", "--fb", f"{W}x{H}"]
+    args += ["--output", main, "--mode", f"{W}x{H}", "--rate", f"{nat[main][2]:.2f}", "--pos", "0x0",
+             "--transform", "none", "--primary"]
+    for n in sorted(screens):
+        if n == main:
+            continue
+        w, h, hz, _ = nat[n]
+        # This screen pixel -> picture pixel: scale to fit, centred (black bars outside).
+        s = max(W / w, H / h)
+        tx, ty = (W - w * s) / 2, (H - h * s) / 2
+        args += ["--output", n, "--mode", f"{w}x{h}", "--rate", f"{hz:.2f}", "--pos", "0x0",
+                 "--transform", f"{s:.6f},0,{tx:.3f},0,{s:.6f},{ty:.3f},0,0,1"]
+        if (w, h) != (W, H):
+            args += ["--filter", "bilinear"]
+    for n in outputs.get("_off", []):
+        args += ["--output", n, "--off"]
+    return main, (W, H), nat, args
+
+
+def fallback_args(main, size, nat, outputs):
+    """Older drivers without transforms: plain clone, stretched to fit."""
+    W, H = size
+    args = ["xrandr", "--fb", f"{W}x{H}", "--output", main, "--mode", f"{W}x{H}", "--pos", "0x0", "--primary"]
+    for n in sorted(nat):
+        if n != main:
+            w, h = nat[n][:2]
+            args += ["--output", n, "--mode", f"{w}x{h}", "--same-as", main]
+            if (w, h) != (W, H):
+                args += ["--scale-from", f"{W}x{H}"]
+    for n in outputs.get("_off", []):
+        args += ["--output", n, "--off"]
+    return args
+
+
+def apply():
+    try:
+        outputs = query()
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"xrandr query failed: {e}")
+        return
+    p = plan(outputs)
+    if not p:
+        log("no screens with modes")
+        return
+    main, size, nat, args = p
+    log(f"screens: {', '.join(f'{n} {v[0]}x{v[1]}@{v[2]:.0f}' for n, v in nat.items())}; picture {size[0]}x{size[1]} from {main}")
+    r = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        log(f"xrandr failed ({r.stderr.strip()}); trying a plain clone")
+        r = subprocess.run(fallback_args(main, size, nat, outputs), capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            log(f"plain clone failed too: {r.stderr.strip()}")
+
+
+def connectors():
+    """What the kernel sees plugged in: changes when a screen is (un)plugged."""
+    sig = []
+    for p in sorted(glob.glob("/sys/class/drm/card*-*/status")):
+        try:
+            sig.append((p, open(p).read().strip()))
+        except OSError:
+            pass
+    return sig
+
+
+def watch(initial=True):
+    if initial:
+        apply()
+    last = connectors()
+    while True:
+        time.sleep(2)
+        now = connectors()
+        if now != last:
+            time.sleep(1.5)   # let the screen finish waking up / sending its modes
+            last = connectors()
+            log("screens changed")
+            apply()
+
+
+def main():
+    os.environ.setdefault("DISPLAY", ":0")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "apply"
+    if cmd == "apply":
+        apply()
+    elif cmd == "watch":
+        watch(initial="--no-initial" not in sys.argv)
+    elif cmd == "status":
+        outputs = query()
+        for n, o in outputs.items():
+            if n == "_off":
+                continue
+            w, h, hz, _ = native(o["modes"]) if o["modes"] else (0, 0, 0, 0)
+            print(f"{n}: native {w}x{h} @ {hz:.0f} Hz, showing {o['current']}")
+        p = plan(outputs)
+        if p:
+            print(f"picture size: {p[1][0]}x{p[1][1]} (from {p[0]})")
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,8 @@
 #!/bin/sh
-# Keep the boot ramdisk small: GPU drivers (and their ~100 MB of firmware) load
-# a moment later from the main system instead. The splash uses the firmware
-# framebuffer (simpledrm) until then.
+# Keep the boot ramdisk small: AMD/NVIDIA GPU drivers (and their ~100 MB of
+# firmware) load a moment later from the main system instead; the splash uses
+# the firmware framebuffer (simpledrm) until then. Intel graphics (i915, ~15 MB
+# with firmware) stays, so on Intel PCs every connected screen shows the splash from the start.
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in prereqs) prereqs; exit 0 ;; esac
@@ -9,12 +10,13 @@ case "$1" in prereqs) prereqs; exit 0 ;; esac
 # Other hooks (e.g. plymouth) only *queue* modules; they're copied after all
 # hooks have run. Drop GPU drivers from that queue too.
 if [ -n "${__MODULES_TO_ADD:-}" ] && [ -f "$__MODULES_TO_ADD" ]; then
-  sed -i -E '/^(amdgpu|radeon|i915|xe|nouveau|nvidia.*)$/d; /gpu\/drm\/(amd|i915|radeon|nouveau|xe)\//d' "$__MODULES_TO_ADD"
+  sed -i -E '/^(amdgpu|radeon|xe|nouveau|nvidia.*)$/d; /gpu\/drm\/(amd|radeon|nouveau|xe)\//d' "$__MODULES_TO_ADD"
 fi
-for d in amdgpu i915 radeon xe nvidia; do
+for d in amdgpu radeon xe nvidia; do
   rm -rf "${DESTDIR}/usr/lib/firmware/$d" "${DESTDIR}/lib/firmware/$d"
 done
-for d in amd i915 radeon nouveau xe; do
+# (Intel's firmware stays with it: newer Intel GPUs need it when the driver loads.)
+for d in amd radeon nouveau xe; do
   rm -rf "${DESTDIR}/usr/lib/modules/${version}/kernel/drivers/gpu/drm/$d" \
          "${DESTDIR}/lib/modules/${version}/kernel/drivers/gpu/drm/$d"
 done
