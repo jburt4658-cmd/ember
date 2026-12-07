@@ -2,7 +2,7 @@
  "id": "retro",
  "kind": "app",
  "title": "Retro",
- "version": "1.1",
+ "version": "1.2",
  "author": "RetroArch, packaged for EMBER",
  "genre": "Emulator",
  "players": "1-4",
@@ -15,8 +15,8 @@
   "gba",
   "psx"
  ],
- "package": "retro-1.1.ember",
- "size": 104772260,
- "sha256": "136b1fff703c1a45629f2c1f60f0e9866b42c8777dd9d9c7ce822e8b51535c89",
- "cover": "retro-1.1.png"
+ "package": "retro-1.2.ember",
+ "size": 104483232,
+ "sha256": "607a549b6d720152a53314f187b1bd429d63ae254b063dbade4af5f78edd1015",
+ "cover": "retro-1.2.png"
 }
