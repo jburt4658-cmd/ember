@@ -25,6 +25,14 @@ libgl1-mesa-dri
 # Vulkan GPU drivers: Godot 4 / Unity games render with Vulkan (left out of the small base system)
 mesa-vulkan-drivers
 libvulkan1
+# Libraries that Linux game builds (Godot, Unity, SDL games) commonly expect
+libsdl2-2.0-0
+libopenal1
+libgtk-3-0t64
+libglu1-mesa
+libgles2
+libxkbcommon-x11-0
+libcurl4t64
 libegl1
 libgl1
 # (Emulation is the separate "Retro" app in the Store: see store/app-src/retro)
