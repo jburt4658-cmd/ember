@@ -1,4 +1,4 @@
 ember ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot
-ember ALL=(root) NOPASSWD: /usr/local/sbin/ember-install, /usr/local/sbin/ember-update, /usr/local/sbin/ember-net, /usr/local/sbin/ember-bt, /usr/local/sbin/ember-reset, /usr/local/sbin/ember-licence
+ember ALL=(root) NOPASSWD: /usr/local/sbin/ember-install, /usr/local/sbin/ember-update, /usr/local/sbin/ember-net, /usr/local/sbin/ember-bt, /usr/local/sbin/ember-reset, /usr/local/sbin/ember-licence, /usr/local/sbin/ember-time
 ember ALL=(root) NOPASSWD: /usr/bin/plymouth deactivate, /usr/bin/plymouth quit, /usr/bin/plymouth quit --retain-splash
 ember ALL=(root) NOPASSWD: /usr/local/sbin/ember-logs, /usr/bin/systemctl start ember-portal, /usr/bin/systemctl stop ember-portal

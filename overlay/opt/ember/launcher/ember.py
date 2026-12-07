@@ -820,6 +820,14 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
             self.window.position = (0, 0)
             self.dirty = True
 
+    @staticmethod
+    def current_zone():
+        """The time zone the console is using (from the system, no sudo)."""
+        try:
+            return open("/etc/timezone").read().strip() or "UTC"
+        except OSError:
+            return "UTC"
+
     def system_label(self, key):
         return SYS[key][1] if key in SYS else key
 
@@ -840,6 +848,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         if online != getattr(self, "online", None):
             self.online = online
             self.dirty = True
+            if online:
+                self.tz_auto()
 
     def rescan(self, announce=False):
         self.mount_sig = mounts_signature()
@@ -945,6 +955,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
             ("controllers", "Controllers", "Pair a Bluetooth controller"),
             ("info", "System info", "Drives and version"),
             ("devmode", "Developer mode", "Device Portal for your PC"),
+            ("timezone", "Time zone", self.zone_label(self.current_zone())),
             ("reboot", "Restart", "Restart the console"),
             ("poweroff", "Power off", "Shut down the console"),
         ]
@@ -1037,6 +1048,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
                 self.open_pairing()
             elif key == "devmode":
                 self.open_devmode()
+            elif key == "timezone":
+                self.open_timezone()
             elif key == "update":
                 self.open_update()
             elif key in ("reboot", "poweroff"):
@@ -1739,6 +1752,10 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         elif key == "reboot":
             pygame.draw.arc(s, col, (x, y, 38, 38), 1.0, 6.0, 4)
             pygame.draw.polygon(s, col, [(x + 26, y - 2), (x + 36, y + 6), (x + 24, y + 11)])
+        elif key == "timezone":
+            pygame.draw.circle(s, col, (x + 19, y + 19), 19, 4)
+            pygame.draw.line(s, col, (x + 19, y + 19), (x + 19, y + 7), 4)
+            pygame.draw.line(s, col, (x + 19, y + 19), (x + 28, y + 23), 4)
         elif key == "devmode":
             pygame.draw.rect(s, col, (x - 2, y + 2, 42, 32), 3, border_radius=5)
             pygame.draw.lines(s, col, False, [(x + 6, y + 12), (x + 12, y + 18), (x + 6, y + 24)], 3)

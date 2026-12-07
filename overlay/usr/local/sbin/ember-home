@@ -28,4 +28,11 @@ for d in iwd bluetooth; do
   mkdir -p /var/lib/$d
   mountpoint -q /var/lib/$d || mount --bind "$store" /var/lib/$d
 done
+
+# The chosen time zone (ember-time saves it here).
+tz=$(cat /run/live/medium/state/timezone 2>/dev/null || true)
+case "$tz" in
+  ""|*..*) ;;
+  *) [ -f "/usr/share/zoneinfo/$tz" ] && ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime && echo "$tz" > /etc/timezone ;;
+esac
 exit 0

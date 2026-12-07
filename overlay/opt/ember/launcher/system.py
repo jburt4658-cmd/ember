@@ -905,6 +905,9 @@ class SystemMixin:
         if m and m.get("kind") == "pairing":
             self.pairing_action(a)
             return True
+        if m and m.get("kind") == "list":
+            self.list_action(a)
+            return True
         if self.setup and self.setup.get("firstrun") == "welcome" and a in (A, START):
             self.setup["t0"] -= 10      # skip the welcome animation
             return True
@@ -934,8 +937,129 @@ class SystemMixin:
             return self.keyboard_event(ev)
         return False
 
+    # -------------------------------------------------------------- lists ----
+    def open_list(self, title, items, on_pick, sel=0, on_back=None, lines=None):
+        """A scrolling list pop-up (for long lists, e.g. time zones).
+        items: [(label, value, detail)]; on_pick(value); on_back(): B (default: close)."""
+        self.modal = {"kind": "list", "title": title, "items": items, "sel": max(0, min(sel, len(items) - 1)),
+                      "on_pick": on_pick, "on_back": on_back, "lines": lines or []}
+
+    def list_action(self, a):
+        m = self.modal
+        n = len(m["items"])
+        if a in (UP, DOWN) and n:
+            m["sel"] = (m["sel"] + (-1 if a == UP else 1)) % n
+        elif a in (LB, RB, LEFT, RIGHT) and n:     # page up / down
+            m["sel"] = max(0, min(n - 1, m["sel"] + (-6 if a in (LB, LEFT) else 6)))
+        elif a == A and n:
+            m["on_pick"](m["items"][m["sel"]][1])
+        elif a in (B, START):
+            if m.get("on_back"):
+                m["on_back"]()
+            else:
+                self.modal = None
+
+    def draw_list(self, s, m):
+        r = self.modal_frame(s, 760, 600, m["title"])
+        y = r.top + 84
+        for ln in m["lines"]:
+            self.text(s, ln, (r.left + 36, y), 18, TEXT_DIM, "Medium")
+            y += 28
+        rows = (r.bottom - 60 - y) // 56
+        items = m["items"]
+        first = max(0, min(m["sel"] - rows // 2, len(items) - rows))
+        for i, item in enumerate(items[first:first + rows]):
+            idx = first + i
+            label, _v, detail = (tuple(item) + ("",))[:3]
+            row = pygame.Rect(r.left + 30, y, r.width - 60, 48)
+            sel = idx == m["sel"]
+            self.hit(row, (lambda idx=idx: m.__setitem__("sel", idx)))
+            pygame.draw.rect(s, EMBER if sel else PANEL_HI, row, border_radius=12)
+            col = DARK_TEXT if sel else TEXT
+            self.text(s, label, (row.left + 20, row.centery), 20, col, "Bold", "midleft")
+            if detail:
+                self.text(s, detail, (row.right - 20, row.centery), 16, col if sel else TEXT_DIM, "SemiBold", "midright")
+            y += 56
+        if len(items) > rows:       # scroll position
+            track = pygame.Rect(r.right - 18, r.top + 84, 4, rows * 56 - 8)
+            pygame.draw.rect(s, PANEL_HI, track, border_radius=2)
+            h = max(24, track.height * rows // len(items))
+            ty = track.top + (track.height - h) * first // max(1, len(items) - rows)
+            pygame.draw.rect(s, TEXT_DIM, (track.left, ty, 4, h), border_radius=2)
+        self.text(s, "A Select   B Back   LB RB Page", (r.left + 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold")
+
+    # ---------------------------------------------------------- time zone ----
+    TZ_REGIONS = ["Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"]
+
+    def time_zone(self):
+        try:
+            return json.loads(subprocess.run(sudo("/usr/local/sbin/ember-time", "get"), capture_output=True,
+                                             text=True, timeout=10).stdout).get("zone", "UTC")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "UTC"
+
+    @staticmethod
+    def zone_label(zone):
+        return " / ".join(p.replace("_", " ") for p in zone.split("/")[1:]) or zone
+
+    def tz_auto(self):
+        """Once per session, when online: if no time zone was ever chosen, find it."""
+        if getattr(self, "tz_auto_done", False):
+            return
+        self.tz_auto_done = True
+
+        def done(rc, lines):
+            for ln in lines:
+                if ln.startswith("SET "):
+                    time.tzset()
+                    self.show_toast(f"Time zone set to {self.zone_label(ln[4:].strip())}")
+                    self.build()
+        self.run_task(sudo("/usr/local/sbin/ember-time", "auto"), on_done=done)
+
+    def set_time_zone(self, zone):
+        def done(rc, lines):
+            got = next((ln[4:].strip() for ln in lines if ln.startswith("SET ")), None)
+            if got:
+                time.tzset()
+                self.show_toast(f"Time zone: {self.zone_label(got)}")
+                self.build()
+            else:
+                err = next((ln[6:] for ln in lines if ln.startswith("ERROR ")), "Couldn't change the time zone")
+                self.show_toast(err)
+        self.modal = None
+        args = ("detect",) if zone == "__detect__" else ("set", zone)
+        self.run_task(sudo("/usr/local/sbin/ember-time", *args), on_done=done)
+
+    def open_timezone(self):
+        cur = self.time_zone()
+        region_now = cur.split("/")[0]
+        items = [("Find it automatically", "__detect__", "uses your internet connection")]
+        items += [(r, r, "current" if r == region_now else "") for r in self.TZ_REGIONS] + [("UTC", "UTC", "")]
+
+        def pick(v):
+            if v in ("__detect__", "UTC"):
+                self.set_time_zone(v)
+            else:
+                self.open_tz_region(v)
+        sel = next((i for i, it in enumerate(items) if it[1] == region_now), 0)
+        self.open_list("Time zone", items, pick, sel, lines=[f"Now: {self.zone_label(cur)}  ·  {time.strftime('%H:%M')}"])
+
+    def open_tz_region(self, region):
+        try:
+            import zoneinfo
+            zones = sorted(z for z in zoneinfo.available_timezones() if z.startswith(region + "/"))
+        except Exception:
+            zones = []
+        cur = self.time_zone()
+        items = [(self.zone_label(z), z, "current" if z == cur else "") for z in zones]
+        sel = next((i for i, it in enumerate(items) if it[1] == cur), 0)
+        self.open_list(f"Time zone: {region}", items, self.set_time_zone, sel, on_back=self.open_timezone)
+
     def draw_system_modal(self, s, m):
         kind = m.get("kind")
+        if kind == "list":
+            self.draw_list(s, m)
+            return True
         if kind == "pairing":
             self.draw_pairing(s)
             return True
