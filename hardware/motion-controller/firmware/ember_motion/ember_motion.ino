@@ -57,10 +57,6 @@ class ServerEvents : public BLEServerCallbacks {
     connected = true;
     Serial.println("console connected");
   }
-  // Ask for a fast connection (7.5-15 ms) so motion and LED frames keep up.
-  void onConnect(BLEServer *s, esp_ble_gatts_cb_param_t *param) override {
-    s->updateConnParams(param->connect.remote_bda, 6, 12, 0, 400);
-  }
   void onDisconnect(BLEServer *s) override {
     connected = false;
     consoleDrew = false;
