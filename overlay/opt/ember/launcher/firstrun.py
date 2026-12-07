@@ -1,10 +1,10 @@
 """EMBER launcher: first-run setup and the controller pairing screen.
 
-First boot after installing: Welcome -> network / system download (the
-required update). The handheld has its own controls, so there's no controller
-step; Settings > Controllers opens the pairing screen (animated guide,
-automatic Bluetooth pairing of the strongest Xbox Wireless Controller) for
-anyone who wants an external controller.
+First boot after installing: Welcome -> (controller) -> age, country, time
+zone, Wi-Fi (oobe.py) -> system download. The controller step (animated guide,
+automatic Bluetooth pairing of the strongest Xbox Wireless Controller) only
+appears if the handheld's built-in controls ("EMBER USB Intergrated
+Controller") aren't found. Settings > Controllers opens the same screen.
 
 The animation frames are pre-rendered (tools/render-controller.py) into
 assets/controller/: power_NNN.png and pair_NNN.png plus anim.json, which says
@@ -13,6 +13,7 @@ where the Xbox button and the pair button are in each frame.
 import json
 import math
 import os
+import re
 import time
 
 import scaled as pygame  # 1280x720 layout, drawn at the real resolution
@@ -28,6 +29,26 @@ PANEL_HI = (52, 47, 46)
 DARK_TEXT = (25, 20, 18)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "controller")
 STEP_SECONDS = 4.0          # each instruction (and its clip) shows this long
+
+
+# The EMBER handheld's own controls: a USB gamepad with this name. ("Intergrated"
+# is how the hardware spells it; the usual spelling is accepted too.)
+BUILTIN_CONTROLLER = re.compile(r"EMBER USB Int(?:er|e)grated Controller", re.I)
+
+
+def builtin_controller_present():
+    """Are the handheld's built-in controls connected?"""
+    names = []
+    try:
+        names += re.findall(r'^N: Name="(.*)"$', open("/proc/bus/input/devices").read(), re.M)
+    except OSError:
+        pass
+    try:
+        for i in range(pygame.joystick.get_count()):
+            names.append(pygame.joystick.Joystick(i).get_name())
+    except pygame.error:
+        pass
+    return any(BUILTIN_CONTROLLER.search(n or "") for n in names)
 
 
 def setup_done_path():
@@ -138,7 +159,8 @@ class FirstRunMixin:
         self.pairing = None
         self.modal = None
         if first:
-            self.finish_controller_step()
+            self.setup = None
+            self.start_oobe(then=self.finish_controller_step)   # then age, country, time zone, Wi-Fi
 
     def finish_controller_step(self):
         then = getattr(self, "firstrun_then", None)
@@ -162,6 +184,13 @@ class FirstRunMixin:
             self.run_pairing()
         if p["state"] == "connected" and p["done_at"] and now - p["done_at"] > 2.2:
             self.close_pairing(True)
+            return True
+        if p.get("first_run") and now - p.get("builtin_checked", 0) > 1.0:
+            # The built-in controls showed up late (slow USB start): no pairing needed.
+            p["builtin_checked"] = now
+            if builtin_controller_present():
+                self.close_pairing(True)
+                return True
         if p["state"] == "nobt" and self.input.pad_count and not p.get("task"):
             p["state"], p["detail"] = "connected", "Controller connected"
             p["done_at"] = now
@@ -186,7 +215,12 @@ class FirstRunMixin:
         s.blit(sub, sub.get_rect(midtop=(W // 2, 410)))
         self.hit((0, 0, W, H))   # tap: skip the animation
         if t > 3.2:
-            self.start_oobe(then=self.finish_controller_step)   # age, country, time zone, Wi-Fi
+            if builtin_controller_present():
+                self.start_oobe(then=self.finish_controller_step)   # age, country, time zone, Wi-Fi
+            else:
+                # No built-in controls found: set up a Bluetooth controller first.
+                self.setup["firstrun"] = "controller"
+                self.open_pairing(first_run=True)
 
     def draw_pairing(self, s):
         p = self.pairing
