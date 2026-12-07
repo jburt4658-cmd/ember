@@ -17,7 +17,7 @@
 #include <BLEServer.h>
 #include <BLE2902.h>
 
-#define FW_VERSION "0.1"
+#define FW_VERSION "0.2"
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -56,6 +56,10 @@ class ServerEvents : public BLEServerCallbacks {
   void onConnect(BLEServer *s) override {
     connected = true;
     Serial.println("console connected");
+  }
+  // Ask for a fast connection (7.5-15 ms) so motion and LED frames keep up.
+  void onConnect(BLEServer *s, esp_ble_gatts_cb_param_t *param) override {
+    s->updateConnParams(param->connect.remote_bda, 6, 12, 0, 400);
   }
   void onDisconnect(BLEServer *s) override {
     connected = false;
@@ -105,6 +109,16 @@ void handleLed(const uint8_t *d, size_t n) {
     case 0x07:  // rect x y w h r g b
       if (n >= 8) matrix.fillRect(d[1], d[2], d[3], d[4], colour(d[5], d[6], d[7]));
       break;
+    case 0x08: {  // batch: length, command, length, command... (a whole frame in one write)
+      size_t i = 1;
+      while (i < n) {
+        size_t len = d[i];
+        if (len == 0 || i + 1 + len > n) break;
+        if (d[i + 1] != 0x08) handleLed(d + i + 1, len);
+        i += 1 + len;
+      }
+      break;
+    }
   }
 }
 
@@ -130,7 +144,7 @@ void startBle() {
   ledsChar->setCallbacks(new LedWrites());
   infoChar = svc->createCharacteristic(INFO_UUID, BLECharacteristic::PROPERTY_READ);
   String info = String("{\"name\":\"EMBER Motion\",\"fw\":\"") + FW_VERSION + "\",\"w\":" + MATRIX_W +
-                ",\"h\":" + MATRIX_H + ",\"accel\":\"LIS3DH\",\"gyro\":false}";
+                ",\"h\":" + MATRIX_H + ",\"accel\":\"LIS3DH\",\"gyro\":false,\"proto\":2}";
   infoChar->setValue((uint8_t *)info.c_str(), info.length());
   svc->start();
 

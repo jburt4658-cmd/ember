@@ -134,7 +134,7 @@ def main():
         roll.update(game.dt)
         roll.draw()
         frame += 1
-        if frame % 2 == 0:          # the LED panel at 30 frames a second
+        if frame % 3 == 0:          # the LED panel at 20 frames a second
             roll.draw_leds()
         game.present()
 

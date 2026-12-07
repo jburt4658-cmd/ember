@@ -126,27 +126,54 @@ class Controller:
 
 
 class BleController(Controller):
+    """LED frames over Bluetooth. Bluetooth can only carry so many writes a
+    second, so only the newest frame is kept (older ones are dropped, never
+    queued: the panel can't fall behind), and a frame goes as one batched
+    write where the firmware supports it."""
+
     def __init__(self, address, info, client):
         super().__init__(address, info, "bluetooth")
         self.client = client
-        self.queue = asyncio.Queue(maxsize=64)
+        self.pending = None
+        self.wake = asyncio.Event()
+
+    @staticmethod
+    def packets(frame, batch):
+        if not batch:
+            return frame
+        out, cur = [], bytearray([0x08])
+        for c in frame:
+            if len(c) > 238:                 # too big to batch: on its own
+                if len(cur) > 1:
+                    out.append(bytes(cur))
+                    cur = bytearray([0x08])
+                out.append(c)
+                continue
+            if len(cur) + 1 + len(c) > 240:
+                out.append(bytes(cur))
+                cur = bytearray([0x08])
+            cur += bytes([len(c)]) + c
+        if len(cur) > 1:
+            out.append(bytes(cur))
+        return out
 
     async def writer(self):
+        batch = int(self.info.get("proto", 1)) >= 2
         while True:
-            cmd = await self.queue.get()
+            await self.wake.wait()
+            self.wake.clear()
+            frame, self.pending = self.pending, None
+            if not frame:
+                continue
             try:
-                await self.client.write_gatt_char(LEDS, cmd, response=False)
+                for p in self.packets(frame, batch):
+                    await self.client.write_gatt_char(LEDS, p, response=False)
             except Exception:
                 return
 
     def leds(self, cmds):
-        for c in cmds:
-            if self.queue.full():           # fall behind: drop the oldest frame's commands
-                try:
-                    self.queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-            self.queue.put_nowait(c)
+        self.pending = cmds                  # replaces any frame not sent yet
+        self.wake.set()
 
 
 class UsbController(Controller):
