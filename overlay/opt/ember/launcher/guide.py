@@ -7,6 +7,7 @@ top of it: Resume, save/load state and the Retro menu (Retro games), Quit game.
 """
 import ctypes
 import ctypes.util
+import json
 import math
 import os
 import signal
@@ -95,6 +96,16 @@ def grab_screen():
         return None
 
 
+def perf_dir():
+    """Where the running game's performance numbers go (read by the Device Portal)."""
+    d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/ember-session", "perf")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        return None
+
+
 def retro_command(cmd):
     """Send a command to RetroArch (its network command port, local only)."""
     try:
@@ -116,6 +127,23 @@ class GuideMixin:
         pygame.time.wait(250)
         self.close_display()     # the game gets the GPU and the screen
         env = dict(env or os.environ, EMBER_GUIDE="1")   # games leave the Xbox button to us
+        # Performance numbers for the Device Portal: Mesa's frame counter, hidden,
+        # writing the game's FPS to a file twice a second.
+        perf = perf_dir()
+        if perf:
+            for f in os.listdir(perf):
+                try:
+                    os.remove(os.path.join(perf, f))
+                except OSError:
+                    pass
+            env.update(GALLIUM_HUD="fps", GALLIUM_HUD_VISIBLE="false", GALLIUM_HUD_PERIOD="0.5",
+                       GALLIUM_HUD_DUMP_DIR=perf)
+            try:
+                with open(os.path.join(perf, "playing.json"), "w") as f:
+                    json.dump({"title": title or "RetroArch", "started": time.time(),
+                               "system": (game or {}).get("system", "")}, f)
+            except OSError:
+                pass
         self.playing = {"title": title or "RetroArch", "retro": retro, "game": game}
         failed = None
         try:
@@ -148,6 +176,11 @@ class GuideMixin:
             if proc.returncode not in (0, None) and ran < 5:
                 failed = f"error {proc.returncode}" if proc.returncode > 0 else "it crashed"
         name = self.playing.get("title") or "The game"
+        if perf:
+            try:
+                os.remove(os.path.join(perf, "playing.json"))
+            except OSError:
+                pass
         self.playing = None
         self.open_display()
         self.input.refresh()

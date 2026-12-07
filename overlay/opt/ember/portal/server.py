@@ -157,6 +157,107 @@ def read_log(name):
         return "(no log yet)"
 
 
+# ------------------------------------------------------------ performance ----
+PERF_DIR = "/run/ember-session/perf"
+_cpu_last = None
+
+
+def _cpu_percent():
+    """Whole-CPU busy % since the previous call (and per core)."""
+    global _cpu_last
+    try:
+        lines = [l.split() for l in open("/proc/stat") if l.startswith("cpu")]
+    except OSError:
+        return None, []
+    now = [(sum(map(int, l[1:])), int(l[4]) + int(l[5])) for l in lines]   # total, idle+iowait
+    last, _cpu_last = _cpu_last, now
+    if not last or len(last) != len(now):
+        return None, []
+    pct = []
+    for (t1, i1), (t0, i0) in zip(now, last):
+        dt = t1 - t0
+        pct.append(round(100 * (1 - (i1 - i0) / dt)) if dt > 0 else 0)
+    return pct[0], pct[1:]
+
+
+def _read_int(path):
+    try:
+        return int(open(path).read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _gpu():
+    """Intel graphics: current and maximum clock (MHz)."""
+    import glob
+    for card in sorted(glob.glob("/sys/class/drm/card[0-9]")):
+        act = _read_int(card + "/gt_act_freq_mhz")
+        if act is not None:
+            return {"mhz": act, "max_mhz": _read_int(card + "/gt_max_freq_mhz") or _read_int(card + "/gt_RP0_freq_mhz")}
+    return None
+
+
+def _temp():
+    """Hottest CPU/package sensor (°C)."""
+    import glob
+    best = None
+    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+        try:
+            kind = open(z + "/type").read().strip()
+        except OSError:
+            continue
+        if kind in ("x86_pkg_temp", "acpitz", "TCPU", "coretemp") or "cpu" in kind.lower():
+            t = _read_int(z + "/temp")
+            if t:
+                best = max(best or 0, t / 1000)
+    return round(best) if best else None
+
+
+def _godot_fps():
+    """Godot games started with --print-fps write 'Project FPS: N' to the game log."""
+    try:
+        if time.time() - os.path.getmtime(LOGS["retroarch"]) > 3:
+            return None   # not updating: no game, or it's paused
+        with open(LOGS["retroarch"], "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.findall(r"Project FPS: (\d+)", tail)
+    return int(m[-1]) if m else None
+
+
+def perf():
+    cpu, cores = _cpu_percent()
+    out = {"playing": None, "fps": None, "fps_history": [], "cpu": cpu, "cores": cores,
+           "gpu": _gpu(), "temp": _temp(), "time": time.time()}
+    try:
+        out["playing"] = json.load(open(os.path.join(PERF_DIR, "playing.json")))
+    except (OSError, ValueError):
+        return out
+    hist = []
+    try:
+        with open(os.path.join(PERF_DIR, "fps"), "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 2048))
+            for l in f.read().decode("ascii", "replace").splitlines()[1:]:
+                try:
+                    hist.append(round(float(l.split()[-1])))
+                except (ValueError, IndexError):
+                    pass
+        fresh = time.time() - os.path.getmtime(os.path.join(PERF_DIR, "fps")) < 3
+    except OSError:
+        fresh = False
+    if hist and fresh:
+        out["fps"], out["fps_history"] = hist[-1], hist[-120:]
+    else:
+        g = _godot_fps()
+        if g is not None:
+            out["fps"], out["fps_source"] = g, "godot"
+    return out
+
+
 def install_game_zip(path):
     """Sideload a game: a zip of its folder (with manifest.json), like a store
     .ember package. Not signed: Developer mode is for your own games."""
@@ -272,6 +373,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, games())
         if url.path == "/api/roms":
             return self.send(200, roms())
+        if url.path == "/api/perf":
+            return self.send(200, perf())
         if url.path == "/api/log":
             return self.send(200, read_log(q.get("name", [""])[0]), "text/plain; charset=utf-8")
         return self.send(404, {"error": "not found"})

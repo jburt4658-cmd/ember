@@ -24,6 +24,16 @@
   .card .k { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.6px; font-weight:700; }
   .card .v { font-size:20px; font-weight:700; margin-top:4px; overflow-wrap:anywhere; }
   .card .s { color:var(--faint); font-size:13px; margin-top:2px; }
+  .perf { display:grid; grid-template-columns:260px 1fr; gap:14px; margin-bottom:14px; }
+  .perf .fps { font-size:64px; font-weight:800; line-height:1; margin-top:8px; font-variant-numeric:tabular-nums; }
+  .perf .fps small { font-size:18px; color:var(--dim); font-weight:700; margin-left:6px; }
+  .perf canvas { width:100%; height:120px; display:block; margin-top:8px; }
+  .meters { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:14px; }
+  .verdict { margin-top:12px; padding:10px 14px; border-radius:10px; background:var(--panel2); color:var(--text); font-weight:600; }
+  .verdict.warn { box-shadow:inset 3px 0 var(--hot); } .verdict.ok { box-shadow:inset 3px 0 var(--good); }
+  .cores { display:flex; gap:4px; margin-top:10px; height:36px; align-items:flex-end; }
+  .cores b { flex:1; background:var(--ember); border-radius:3px 3px 0 0; min-height:2px; }
+  @media (max-width:760px) { .perf { grid-template-columns:1fr; } .meters { grid-template-columns:1fr; } }
   .bar { height:6px; background:var(--panel2); border-radius:3px; margin-top:10px; overflow:hidden; }
   .bar b { display:block; height:100%; background:var(--ember); }
   table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
@@ -73,7 +83,18 @@
   <button class="btn" onclick="logout()">Log out</button>
 </header>
 <main>
-  <section id="overview"><h2>Overview</h2><div class="grid" id="cards"></div></section>
+  <section id="overview"><h2>Overview</h2>
+    <div class="perf">
+      <div class="card"><div class="k">Frame rate</div><div class="fps" id="fps">–</div><div class="s" id="playing">No game running</div></div>
+      <div class="card"><div class="k">FPS, last minute</div><canvas id="fpsgraph" width="800" height="240"></canvas></div>
+    </div>
+    <div class="meters">
+      <div class="card"><div class="k">CPU</div><div class="v" id="cpu">–</div><div class="cores" id="cores"></div></div>
+      <div class="card"><div class="k">Graphics chip</div><div class="v" id="gpu">–</div><div class="s" id="gpus"></div><div class="bar"><b id="gpubar" style="width:0"></b></div></div>
+      <div class="card"><div class="k">Temperature</div><div class="v" id="temp">–</div><div class="s" id="temps"></div><div class="bar"><b id="tempbar" style="width:0"></b></div></div>
+    </div>
+    <div class="verdict" id="verdict" hidden></div>
+    <h2 style="margin-top:28px">System</h2><div class="grid" id="cards"></div></section>
 
   <section id="games" hidden>
     <h2>Games &amp; apps</h2>
@@ -139,7 +160,7 @@ async function logout() { await api("/api/logout", {method: "POST"}).catch(() =>
 function show(tab) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
   document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== tab);
-  ({overview: loadInfo, games: loadGames, roms: loadRoms, logs: loadLog})[tab]?.();
+  ({overview: () => { loadInfo(); loadPerf(); }, games: loadGames, roms: loadRoms, logs: loadLog})[tab]?.();
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
 
@@ -163,6 +184,56 @@ async function loadInfo() {
     card("Processor", i.cpu, i.cores + " cores" + (i.temps.length ? " · " + Math.max(...i.temps) + " °C" : "")) +
     card("System", i.hostname, "Linux " + i.kernel);
 }
+
+// Live performance (every second while Overview is open).
+const fpsHist = [];
+async function loadPerf() {
+  let p; try { p = await api("/api/perf"); } catch { return; }
+  const playing = p.playing;
+  $("#playing").textContent = playing ? playing.title + (p.fps === null ? " · paused" : (p.fps_source === "godot" ? " · from Godot" : "")) : "No game running";
+  $("#fps").innerHTML = p.fps !== null ? `${p.fps}<small>FPS</small>` : "–";
+  if (p.fps_history && p.fps_history.length) { fpsHist.length = 0; fpsHist.push(...p.fps_history); }
+  else if (p.fps !== null) { fpsHist.push(p.fps); if (fpsHist.length > 120) fpsHist.shift(); }
+  else if (!playing) fpsHist.length = 0;
+  drawGraph();
+  $("#cpu").textContent = p.cpu !== null ? p.cpu + "%" : "–";
+  $("#cores").innerHTML = (p.cores || []).map(c => `<b style="height:${Math.max(2, c)}%" title="${c}%"></b>`).join("");
+  if (p.gpu) {
+    const pct = p.gpu.max_mhz ? Math.round(100 * p.gpu.mhz / p.gpu.max_mhz) : 0;
+    $("#gpu").textContent = p.gpu.mhz + " MHz"; $("#gpus").textContent = p.gpu.max_mhz ? `of ${p.gpu.max_mhz} MHz max (${pct}%)` : "";
+    $("#gpubar").style.width = pct + "%";
+  } else { $("#gpu").textContent = "–"; $("#gpus").textContent = "Not available on this GPU"; }
+  $("#temp").textContent = p.temp ? p.temp + " °C" : "–";
+  $("#temps").textContent = p.temp ? (p.temp >= 90 ? "Very hot: the PC slows itself down" : p.temp >= 80 ? "Warm" : "Fine") : "";
+  $("#tempbar").style.width = p.temp ? Math.min(100, p.temp) + "%" : "0";
+  $("#tempbar").style.background = p.temp >= 90 ? "var(--bad)" : p.temp >= 80 ? "var(--hot)" : "var(--good)";
+  // What's holding the game back?
+  const v = $("#verdict"); let msg = "", cls = "warn";
+  if (playing && p.fps !== null) {
+    const gpuPct = p.gpu && p.gpu.max_mhz ? p.gpu.mhz / p.gpu.max_mhz : null;
+    const maxCore = Math.max(0, ...(p.cores || []));
+    if (p.fps >= 55) { msg = "Running smoothly."; cls = "ok"; }
+    else if (p.temp >= 92) msg = "Too hot: the PC is slowing itself down to cool off. Check the fan and vents.";
+    else if (gpuPct !== null && gpuPct >= 0.9) msg = "Limited by the graphics chip (running flat out). Lower the game's resolution scale, shadows or effects.";
+    else if (maxCore >= 90) msg = "Limited by the CPU (a core is maxed out). Fewer physics objects, simpler scripts or fewer lights help.";
+    else msg = "Neither the CPU nor the graphics chip is maxed out: the game may be waiting on loading or V-Sync.";
+  }
+  v.hidden = !msg; v.textContent = msg; v.className = "verdict " + cls;
+}
+function drawGraph() {
+  const c = $("#fpsgraph"), g = c.getContext("2d"), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  const top = Math.max(60, ...fpsHist) * 1.1;
+  g.strokeStyle = "#3a3533"; g.lineWidth = 2; g.font = "22px Inter, sans-serif"; g.fillStyle = "#6b6460";
+  for (const mark of [30, 60]) { const y = h - mark / top * h; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.fillText(mark, 6, y - 6); }
+  if (fpsHist.length < 2) return;
+  const step = w / 119, x0 = w - (fpsHist.length - 1) * step;
+  g.beginPath();
+  fpsHist.forEach((f, i) => { const x = x0 + i * step, y = h - f / top * h; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  g.strokeStyle = "#ff7028"; g.lineWidth = 4; g.stroke();
+  g.lineTo(w, h); g.lineTo(x0, h); g.closePath(); g.fillStyle = "rgba(255,112,40,.15)"; g.fill();
+}
+setInterval(() => { if (!$("#overview").hidden && !$("#app").hidden) loadPerf(); }, 1000);
 
 async function loadGames() {
   const g = await api("/api/games");

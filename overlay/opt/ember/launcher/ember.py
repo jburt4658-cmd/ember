@@ -154,6 +154,19 @@ def retro_command(extra_cfg):
     return [os.path.join(app, "run.sh"), "--config", cfg, "--appendconfig", paths]
 
 
+def is_godot(path):
+    """A Godot export: its game data (.pck) is next to it or appended to it."""
+    base = os.path.splitext(path)[0]
+    if os.path.isfile(base + ".pck"):
+        return True
+    try:
+        with open(path, "rb") as f:
+            f.seek(-4, os.SEEK_END)
+            return f.read(4) == b"GDPC"
+    except OSError:
+        return False
+
+
 def pretty_title(filename):
     name = os.path.splitext(filename)[0]
     # Drop "(USA)", "[!]" style tags for a cleaner tile, keep the original for launching.
@@ -1092,6 +1105,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
                 self.show_toast("This is a Windows game: EMBER runs Linux games (x86_64)")
                 return
             cmd = [entry]
+            if is_godot(entry):
+                cmd.append("--print-fps")   # FPS in the log too (Vulkan games: Mesa's counter is GL-only)
         else:  # a homebrew ROM bundled with its emulator settings
             sysk, rom = m.get("system"), os.path.realpath(os.path.join(d, str(m.get("rom", ""))))
             core = find_core(SYS[sysk][5]) if sysk in SYS and SYS[sysk][5] else None
