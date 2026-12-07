@@ -109,6 +109,39 @@ def perf_dir():
         return None
 
 
+def accent_colour(game, fallback=(255, 112, 40)):
+    """The main colour of a game's cover art (for the motion controller's
+    animations): the most common vivid hue, at full brightness."""
+    import colorsys
+    path = (game or {}).get("cover")
+    if not path:
+        return fallback
+    try:
+        img = _rp.transform.smoothscale(_rp.image.load(path), (64, 40))
+    except Exception:
+        return fallback
+    bins = {}                                      # 12 hue bins: weight and colour sums
+    for y in range(img.get_height()):
+        for x in range(img.get_width()):
+            r, g, b = img.get_at((x, y))[:3]
+            h, sat, val = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            if val < 0.35 or sat < 0.35:           # skip dark and greyish pixels
+                continue
+            w = sat * val
+            k = int(h * 12) % 12
+            t = bins.setdefault(k, [0.0, 0.0, 0.0, 0.0])
+            t[0] += w
+            t[1] += r * w; t[2] += g * w; t[3] += b * w
+    if not bins:
+        return fallback
+    w, r, g, b = max(bins.values(), key=lambda t: t[0])
+    if w < 2:                                      # hardly any colour on the cover
+        return fallback
+    c = (r / w, g / w, b / w)
+    k = 255 / max(c)
+    return tuple(int(v * k) for v in c)
+
+
 def retro_command(cmd):
     """Send a command to RetroArch (its network command port, local only)."""
     try:
@@ -144,7 +177,8 @@ class GuideMixin:
             try:
                 with open(os.path.join(perf, "playing.json"), "w") as f:
                     json.dump({"title": title or "RetroArch", "started": time.time(),
-                               "system": (game or {}).get("system", "")}, f)
+                               "system": (game or {}).get("system", ""),
+                               "accent": accent_colour(game)}, f)
             except OSError:
                 pass
         self.playing = {"title": title or "RetroArch", "retro": retro, "game": game}

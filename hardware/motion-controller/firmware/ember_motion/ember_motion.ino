@@ -17,7 +17,7 @@
 #include <BLEServer.h>
 #include <BLE2902.h>
 
-#define FW_VERSION "0.3"
+#define FW_VERSION "0.4"
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -50,6 +50,12 @@ BLECharacteristic *motionChar, *gestureChar, *ledsChar, *infoChar;
 volatile bool connected = false;
 volatile bool consoleDrew = false;      // the console has drawn: stop our idle animation
 
+// Ambient animations (connected, nothing drawing on the panel): tinted with an
+// accent colour the console sends for the game being played (0x0A).
+const uint8_t DEFAULT_ACCENT[3] = {255, 112, 40};   // EMBER orange
+volatile uint8_t accentR = 255, accentG = 112, accentB = 40;
+volatile uint8_t ambientEffect = 0;                  // 0 = cycle through them all
+
 enum Gesture : uint8_t { G_TAP = 1, G_DOUBLE_TAP, G_SHAKE, G_FLICK_LEFT, G_FLICK_RIGHT, G_FLICK_UP, G_FLICK_DOWN };
 
 class ServerEvents : public BLEServerCallbacks {
@@ -69,6 +75,16 @@ class ServerEvents : public BLEServerCallbacks {
 void handleLed(const uint8_t *d, size_t n) {
   if (n < 1) return;
   if (d[0] == 0x09) {                   // back to the controller's own screen (a game quit)
+    consoleDrew = false;
+    accentR = DEFAULT_ACCENT[0]; accentG = DEFAULT_ACCENT[1]; accentB = DEFAULT_ACCENT[2];
+    ambientEffect = 0;
+    return;
+  }
+  if (d[0] == 0x0A) {                   // ambient: effect (0 = cycle), accent r g b
+    if (n >= 5) {
+      ambientEffect = d[1];
+      accentR = d[2]; accentG = d[3]; accentB = d[4];
+    }
     consoleDrew = false;
     return;
   }
@@ -214,9 +230,20 @@ void detectGestures(float ax, float ay, float az) {
 }
 
 // ------------------------------------------------------------ idle look ----
-// While no console has drawn anything: an ember flame, "pairing" dots when
-// waiting for a console.
-void drawIdle(uint32_t t) {
+// Not connected: the EMBER flame with "waiting" dots. Connected and nothing
+// drawing on the panel: ambient animations in the accent colour.
+
+// Accent palette: black -> accent -> white as level goes 0 -> 255.
+uint16_t tint(uint8_t level) {
+  if (level < 170) {
+    return colour(accentR * level / 170, accentG * level / 170, accentB * level / 170);
+  }
+  uint8_t k = (level - 170) * 3;     // 0..255
+  return colour(accentR + (255 - accentR) * k / 255, accentG + (255 - accentG) * k / 255,
+                accentB + (255 - accentB) * k / 255);
+}
+
+void drawPairing(uint32_t t) {
   matrix.fillScreen(0);
   int cx = MATRIX_W / 2;
   float flicker = 0.85f + 0.15f * sinf(t / 120.0f);
@@ -227,10 +254,91 @@ void drawIdle(uint32_t t) {
       matrix.drawPixel(cx + x, 4 + y, core ? colour(255, 190 * flicker, 60) : colour(255 * flicker, 90, 20));
     }
   }
+  for (int i = 0; i < 3; i++) {
+    bool on = ((t / 300) % 3) == (uint32_t)i;
+    matrix.fillRect(cx - 7 + i * 6, 27, 3, 3, on ? colour(255, 255, 255) : colour(60, 60, 60));
+  }
+}
+
+// 1. Fire (the classic "Doom fire": heat rises and cools).
+uint8_t heat[MATRIX_W * (MATRIX_H + 1)];
+void fxFire(uint32_t t) {
+  for (int x = 0; x < MATRIX_W; x++) heat[MATRIX_H * MATRIX_W + x] = random(200, 256);
+  for (int y = 1; y <= MATRIX_H; y++) {
+    for (int x = 0; x < MATRIX_W; x++) {
+      int r = random(0, 4);
+      int dx = constrain(x - r + 1, 0, MATRIX_W - 1);
+      int v = heat[y * MATRIX_W + x] - random(4, 26);     // cools as it rises: flames in the lower part
+      heat[(y - 1) * MATRIX_W + dx] = v < 0 ? 0 : v;
+    }
+  }
+  for (int y = 0; y < MATRIX_H; y++)
+    for (int x = 0; x < MATRIX_W; x++) matrix.drawPixel(x, y, tint(heat[y * MATRIX_W + x]));
+}
+
+// 2. Embers rising.
+struct Ember { float x, y, vy; uint8_t life; };
+Ember embers[40];
+void fxEmbers(uint32_t t) {
+  matrix.fillScreen(0);
+  for (auto &e : embers) {
+    if (e.life == 0) {
+      e.x = random(0, MATRIX_W); e.y = MATRIX_H + random(0, 10);
+      e.vy = 0.2f + random(0, 100) / 250.0f; e.life = random(160, 255);
+    }
+    e.y -= e.vy;
+    e.x += sinf((t / 400.0f) + e.y * 0.3f) * 0.15f;
+    if (e.y < -1 || e.life < 4) { e.life = 0; continue; }
+    e.life -= 2;
+    matrix.drawPixel((int)e.x, (int)e.y, tint(e.life));
+  }
+}
+
+// 3. Plasma.
+void fxPlasma(uint32_t t) {
+  float tt = t / 1000.0f;
+  for (int y = 0; y < MATRIX_H; y++)
+    for (int x = 0; x < MATRIX_W; x++) {
+      float v = sinf(x * 0.22f + tt) + sinf(y * 0.17f + tt * 1.3f) + sinf((x + y) * 0.12f + tt * 0.7f)
+              + sinf(sqrtf((x - 16) * (x - 16) + (y - 16) * (y - 16)) * 0.25f - tt * 1.1f);
+      float k = (v + 4) / 8;                      // 0..1
+      matrix.drawPixel(x, y, tint((uint8_t)(k * k * 235)));
+    }
+}
+
+// 4. Ripples from the centre.
+void fxRipples(uint32_t t) {
+  float tt = t / 1000.0f;
+  for (int y = 0; y < MATRIX_H; y++)
+    for (int x = 0; x < MATRIX_W; x++) {
+      float d = sqrtf((x - 15.5f) * (x - 15.5f) + (y - 15.5f) * (y - 15.5f));
+      float v = 0.5f + 0.5f * sinf(d * 0.7f - tt * 4.0f);
+      float fade = 1.0f - d / 23.0f;
+      matrix.drawPixel(x, y, tint((uint8_t)(v * v * 220 * (fade < 0 ? 0 : fade))));
+    }
+}
+
+// 5. Twinkling stars.
+void fxStars(uint32_t t) {
+  matrix.fillScreen(0);
+  for (int i = 0; i < 45; i++) {
+    int x = (i * 37 + 11) % MATRIX_W, y = (i * 53 + 7) % MATRIX_H;
+    float v = 0.5f + 0.5f * sinf(t / (300.0f + i * 23) + i);
+    matrix.drawPixel(x, y, tint((uint8_t)(v * v * v * 255)));
+  }
+}
+
+void drawIdle(uint32_t t) {
   if (!connected) {
-    for (int i = 0; i < 3; i++) {
-      bool on = ((t / 300) % 3) == (uint32_t)i;
-      matrix.fillRect(cx - 7 + i * 6, 27, 3, 3, on ? colour(255, 255, 255) : colour(60, 60, 60));
+    drawPairing(t);
+  } else {
+    uint8_t fx = ambientEffect ? ambientEffect : 1 + (t / 15000) % 5;   // a new one every 15 s
+    switch (fx) {
+      case 1: fxFire(t); break;
+      case 2: fxEmbers(t); break;
+      case 3: fxPlasma(t); break;
+      case 4: fxRipples(t); break;
+      default: fxStars(t); break;
     }
   }
   matrix.show();

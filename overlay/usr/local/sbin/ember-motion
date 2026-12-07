@@ -41,6 +41,7 @@ PORT = 47800
 STATE = ("/run/live/medium/state/motion" if os.path.isdir("/run/live/medium/state") else "/var/lib/ember-motion")
 KNOWN = os.path.join(STATE, "known.json")
 STATUS = "/run/ember-motion/status.json"
+PLAYING = "/run/ember-session/perf/playing.json"     # written by the dashboard while a game runs
 ADAFRUIT_USB = "239a"
 
 
@@ -93,9 +94,18 @@ class Hub:
         os.chmod(STATUS + ".tmp", 0o644)
         os.replace(STATUS + ".tmp", STATUS)
 
+    def ambient_cmd(self):
+        """The controllers' own animations, in the playing game's colour (or EMBER's)."""
+        try:
+            r, g, b = (max(0, min(255, int(v))) for v in json.load(open(PLAYING)).get("accent", [])[:3])
+        except (OSError, ValueError, TypeError):
+            r, g, b = 255, 112, 40
+        return bytes([0x0A, 0, r, g, b])
+
     def add(self, ctrl):
         ctrl.slot = self.slot()
         self.ctrls[ctrl.slot] = ctrl
+        ctrl.leds([self.ambient_cmd()])
         self.send(dict(ctrl.describe(), t="connected"))
         self.status()
         print(f"connected #{ctrl.slot}: {ctrl.name} ({ctrl.address})", flush=True)
@@ -338,9 +348,23 @@ async def serve():
                 if hub.ctrls.get(ctrl.slot) is ctrl:
                     ctrl.leds([bytes([0x09])])
 
+    async def watch_playing():
+        """A game started or stopped: tint the controllers' animations to match."""
+        last = None
+        while True:
+            try:
+                now = os.path.getmtime(PLAYING)
+            except OSError:
+                now = None
+            if now != last:
+                last = now
+                for ctrl in list(hub.ctrls.values()):
+                    ctrl.leds([hub.ambient_cmd()])
+            await asyncio.sleep(1)
+
     server = await asyncio.start_server(on_client, "127.0.0.1", PORT)
     print(f"EMBER Motion service on 127.0.0.1:{PORT}", flush=True)
-    tasks = [asyncio.create_task(usb_loop(hub))]
+    tasks = [asyncio.create_task(usb_loop(hub)), asyncio.create_task(watch_playing())]
     try:
         import bleak  # noqa: F401
         tasks.append(asyncio.create_task(ble_loop(hub)))
