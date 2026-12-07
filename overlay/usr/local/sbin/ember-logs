@@ -1,0 +1,7 @@
+#!/bin/sh
+# Read-only system logs for the Device Portal (Developer mode).
+case "${1:-}" in
+  system) exec journalctl -b --no-pager -n 400 -o short-precise ;;
+  kernel) exec journalctl -k -b --no-pager -n 400 -o short-precise ;;
+  *) echo "usage: ember-logs system|kernel"; exit 2 ;;
+esac

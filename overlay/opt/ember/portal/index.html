@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMBER Device Portal</title>
+<style>
+  :root { --bg:#141314; --panel:#211e1e; --panel2:#2c2827; --line:#3a3533; --text:#f0ece8;
+          --dim:#a0988f; --faint:#6b6460; --ember:#ff7028; --hot:#ffaa3c; --good:#60d678; --bad:#e24a3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:linear-gradient(#141314,#1e1917) fixed; color:var(--text);
+         font:15px/1.5 Inter, "Segoe UI", system-ui, sans-serif; min-height:100vh; }
+  header { display:flex; align-items:center; gap:28px; padding:18px 32px; border-bottom:1px solid var(--line); }
+  .logo { font-weight:800; font-size:22px; letter-spacing:.5px; display:flex; align-items:center; gap:10px; }
+  .logo i { width:14px; height:22px; background:var(--ember); clip-path:polygon(50% 0,100% 45%,50% 100%,0 45%); display:inline-block; }
+  .logo small { font-weight:600; color:var(--dim); font-size:13px; letter-spacing:0; }
+  nav { display:flex; gap:6px; flex:1; }
+  nav button { background:none; border:0; color:var(--dim); font:inherit; font-weight:600; padding:8px 14px; border-radius:8px; cursor:pointer; }
+  nav button.on { color:var(--text); background:var(--panel2); box-shadow:inset 0 -2px var(--ember); }
+  main { max-width:1100px; margin:0 auto; padding:28px 32px 60px; }
+  h2 { margin:0 0 16px; font-size:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px 18px; }
+  .card .k { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.6px; font-weight:700; }
+  .card .v { font-size:20px; font-weight:700; margin-top:4px; overflow-wrap:anywhere; }
+  .card .s { color:var(--faint); font-size:13px; margin-top:2px; }
+  .bar { height:6px; background:var(--panel2); border-radius:3px; margin-top:10px; overflow:hidden; }
+  .bar b { display:block; height:100%; background:var(--ember); }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+  tr:last-child td { border-bottom:0; }
+  .btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 16px;
+         font:inherit; font-weight:600; cursor:pointer; }
+  .btn:hover { border-color:var(--ember); }
+  .btn.primary { background:var(--ember); color:#1a1412; border-color:var(--ember); }
+  .btn.danger:hover { border-color:var(--bad); color:var(--bad); }
+  .drop { border:2px dashed var(--line); border-radius:14px; padding:22px; text-align:center; color:var(--dim); margin:14px 0 22px; cursor:pointer; }
+  .drop.over { border-color:var(--ember); color:var(--text); background:rgba(255,112,40,.06); }
+  select, input { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font:inherit; }
+  pre { background:#0e0d0d; border:1px solid var(--line); border-radius:12px; padding:14px; overflow:auto; max-height:62vh;
+        font:12.5px/1.45 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-word; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .note { color:var(--faint); font-size:13px; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:20px; background:var(--panel2); font-size:12px; font-weight:700; color:var(--dim); }
+  .pill.good { background:rgba(96,214,120,.15); color:var(--good); }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--panel2); border:1px solid var(--ember);
+           padding:10px 20px; border-radius:24px; font-weight:600; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  #login { max-width:380px; margin:12vh auto; text-align:center; }
+  #login input { font-size:28px; letter-spacing:10px; text-align:center; width:220px; margin:18px 0; }
+  .progress { height:8px; background:var(--panel2); border-radius:4px; overflow:hidden; margin-top:10px; display:none; }
+  .progress b { display:block; height:100%; width:0; background:var(--ember); transition:width .2s; }
+</style>
+</head>
+<body>
+<div id="login">
+  <div class="logo" style="justify-content:center;font-size:30px"><i></i>EMBER</div>
+  <p style="color:var(--dim)">Device Portal</p>
+  <p>Enter the PIN shown on the TV<br><span class="note">Settings &rsaquo; Developer mode</span></p>
+  <form onsubmit="login(event)"><input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" autofocus><br>
+  <button class="btn primary" style="width:220px">Log in</button></form>
+  <p id="loginerr" style="color:var(--bad);min-height:1.5em"></p>
+</div>
+
+<div id="app" hidden>
+<header>
+  <div class="logo"><i></i>EMBER <small>Device Portal</small></div>
+  <nav id="tabs">
+    <button data-t="overview" class="on">Overview</button><button data-t="games">Games</button>
+    <button data-t="roms">ROMs &amp; BIOS</button><button data-t="logs">Logs</button><button data-t="power">Power</button>
+  </nav>
+  <button class="btn" onclick="logout()">Log out</button>
+</header>
+<main>
+  <section id="overview"><h2>Overview</h2><div class="grid" id="cards"></div></section>
+
+  <section id="games" hidden>
+    <h2>Games &amp; apps</h2>
+    <div class="drop" id="gamedrop">Drop a game here to install it (a .zip or .ember of its folder, with manifest.json)<br>
+      <span class="note">Sideloaded games aren't checked or signed: install only your own or ones you trust.</span>
+      <div class="progress"><b></b></div></div>
+    <table><thead><tr><th>Title</th><th>Type</th><th>Version</th><th>Runtime</th><th>Size</th><th></th></tr></thead><tbody id="gamelist"></tbody></table>
+  </section>
+
+  <section id="roms" hidden>
+    <h2>ROMs &amp; BIOS</h2>
+    <div class="row">Upload to <select id="romsys"><option value="nes">NES</option><option value="snes">SNES</option>
+      <option value="gba">GBA</option><option value="psx">PS1</option><option value="bios">BIOS files</option></select>
+      <span class="note">Retro games play in the Retro app (from the Store).</span></div>
+    <div class="drop" id="romdrop">Drop ROM or BIOS files here (several at once is fine)<div class="progress"><b></b></div></div>
+    <div id="romlists"></div>
+  </section>
+
+  <section id="logs" hidden>
+    <h2>Logs</h2>
+    <div class="row"><select id="logname"><option value="launcher">Dashboard</option><option value="retroarch">RetroArch</option>
+      <option value="bluetooth">Bluetooth pairing</option><option value="update">System update</option>
+      <option value="system">System journal</option><option value="kernel">Kernel</option></select>
+      <button class="btn" onclick="loadLog()">Refresh</button>
+      <label class="note"><input type="checkbox" id="autolog"> refresh every 3 s</label></div>
+    <pre id="logtext">…</pre>
+  </section>
+
+  <section id="power" hidden>
+    <h2>Power</h2>
+    <div class="row">
+      <button class="btn" onclick="power('dashboard')">Restart dashboard</button>
+      <button class="btn" onclick="power('reboot')">Restart console</button>
+      <button class="btn danger" onclick="power('poweroff')">Power off</button>
+    </div>
+    <p class="note">Restarting the dashboard closes any game that's running.</p>
+  </section>
+</main>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600); }
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) { showLogin(); throw new Error("login needed"); }
+  const ct = r.headers.get("content-type") || "";
+  const body = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+function showLogin() { $("#app").hidden = true; $("#login").hidden = false; $("#pin").focus(); }
+async function login(e) {
+  e.preventDefault();
+  try { await api("/api/login", {method: "POST", body: JSON.stringify({pin: $("#pin").value})});
+        $("#login").hidden = true; $("#app").hidden = false; $("#loginerr").textContent = ""; show("overview"); }
+  catch (err) { $("#loginerr").textContent = err.message; $("#pin").select(); }
+}
+async function logout() { await api("/api/logout", {method: "POST"}).catch(() => {}); showLogin(); }
+
+function show(tab) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
+  document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== tab);
+  ({overview: loadInfo, games: loadGames, roms: loadRoms, logs: loadLog})[tab]?.();
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+
+const hum = n => { for (const u of ["B","KB","MB","GB","TB"]) { if (n < 1024) return (u === "B" ? n : n.toFixed(1)) + " " + u; n /= 1024; } };
+const dur = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + "d " : "") + h + "h " + m + "m"; };
+async function loadInfo() {
+  const i = await api("/api/info");
+  const ips = (i.network.wired || []).filter(w => w.ip).map(w => w.ip).concat(i.network.wifi?.ip ? [i.network.wifi.ip] : []);
+  const ctrls = (i.bluetooth.controllers || []);
+  const memUsed = i.mem_total - i.mem_free, diskUsed = i.disk_total - i.disk_free;
+  const card = (k, v, s = "", pct = null) => `<div class="card"><div class="k">${k}</div><div class="v">${esc(v)}</div>` +
+      (s ? `<div class="s">${esc(s)}</div>` : "") + (pct !== null ? `<div class="bar"><b style="width:${pct}%"></b></div>` : "") + `</div>`;
+  $("#cards").innerHTML =
+    card("EMBER", `${i.version} (build ${i.build})`, i.edition === "base" ? "Base system (finishing setup)" : "Full system") +
+    card("Network", ips[0] || "Offline", i.network.wifi?.ssid ? "Wi-Fi: " + i.network.wifi.ssid : (ips.length ? "Wired" : "Not connected")) +
+    card("Controllers", ctrls.length ? ctrls.map(c => c.name).join(", ") : "None paired",
+         ctrls.length ? ctrls.map(c => c.connected ? "connected" : "off").join(", ") : (i.bluetooth.adapter ? "Settings › Controllers to pair" : "No Bluetooth")) +
+    card("Uptime", dur(i.uptime_s), "Load " + i.load.join(" · ")) +
+    card("Memory", hum(memUsed) + " used", "of " + hum(i.mem_total), Math.round(100 * memUsed / i.mem_total)) +
+    card("Storage", hum(i.disk_free) + " free", "of " + hum(i.disk_total), Math.round(100 * diskUsed / i.disk_total)) +
+    card("Processor", i.cpu, i.cores + " cores" + (i.temps.length ? " · " + Math.max(...i.temps) + " °C" : "")) +
+    card("System", i.hostname, "Linux " + i.kernel);
+}
+
+async function loadGames() {
+  const g = await api("/api/games");
+  $("#gamelist").innerHTML = g.length ? g.map(x => `<tr><td><b>${esc(x.title)}</b><div class="note">${esc(x.id)}</div></td>
+      <td><span class="pill">${x.kind === "app" ? "App" : "Game"}</span></td><td>${esc(x.version)}</td><td>${esc(x.runtime)}</td>
+      <td>${esc(x.size)}</td><td><button class="btn danger" onclick="del('${x.kind}', {id: '${esc(x.id)}'})">Delete</button></td></tr>`).join("")
+    : `<tr><td colspan="6" class="note">Nothing installed yet.</td></tr>`;
+}
+
+async function loadRoms() {
+  const r = await api("/api/roms");
+  const names = {nes: "NES", snes: "SNES", gba: "GBA", psx: "PS1", bios: "BIOS files"};
+  $("#romlists").innerHTML = Object.keys(names).map(k => `<h3 style="margin:18px 0 8px">${names[k]} <span class="pill">${r[k].length}</span></h3>` +
+    (r[k].length ? `<table><tbody>${r[k].map(f => `<tr><td>${esc(f.name)}</td><td style="width:110px">${f.size}</td>
+      <td style="width:100px"><button class="btn danger" onclick='del("${k === "bios" ? "bios" : "rom"}", {system: "${k}", name: ${JSON.stringify(f.name)}})'>Delete</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="note">No files.</div>`)).join("");
+}
+
+async function del(kind, extra) {
+  if (!confirm("Delete this from the console?")) return;
+  try { await api("/api/delete", {method: "POST", body: JSON.stringify({kind, ...extra})}); toast("Deleted"); }
+  catch (e) { toast(e.message); }
+  kind === "rom" || kind === "bios" ? loadRoms() : loadGames();
+}
+
+function upload(file, query, bar) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload?" + query + "&name=" + encodeURIComponent(file.name));
+    x.upload.onprogress = e => { if (e.lengthComputable) bar.style.width = (100 * e.loaded / e.total) + "%"; };
+    x.onload = () => { let b = {}; try { b = JSON.parse(x.responseText); } catch (e) {}
+                       x.status === 200 ? resolve(b.message) : reject(new Error(b.error || x.statusText)); };
+    x.onerror = () => reject(new Error("upload failed"));
+    x.send(file);
+  });
+}
+function dropzone(el, onFiles) {
+  const input = Object.assign(document.createElement("input"), {type: "file", multiple: true, hidden: true});
+  el.append(input);
+  el.onclick = e => { if (e.target === el) input.click(); };
+  input.onchange = () => onFiles([...input.files]);
+  el.ondragover = e => { e.preventDefault(); el.classList.add("over"); };
+  el.ondragleave = () => el.classList.remove("over");
+  el.ondrop = e => { e.preventDefault(); el.classList.remove("over"); onFiles([...e.dataTransfer.files]); };
+}
+async function sendAll(files, el, queryFor, after) {
+  const prog = el.querySelector(".progress"), bar = prog.querySelector("b");
+  prog.style.display = "block";
+  for (const f of files) {
+    bar.style.width = "0";
+    try { toast(await upload(f, queryFor(f), bar)); } catch (e) { toast(f.name + ": " + e.message); }
+  }
+  prog.style.display = "none"; after();
+}
+dropzone($("#gamedrop"), files => sendAll(files, $("#gamedrop"), () => "kind=game", loadGames));
+dropzone($("#romdrop"), files => sendAll(files, $("#romdrop"),
+  () => $("#romsys").value === "bios" ? "kind=bios" : "kind=rom&system=" + $("#romsys").value, loadRoms));
+
+async function loadLog() {
+  try { const t = await api("/api/log?name=" + $("#logname").value); const p = $("#logtext");
+        const atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 30; p.textContent = t; if (atEnd) p.scrollTop = p.scrollHeight; }
+  catch (e) { $("#logtext").textContent = e.message; }
+}
+$("#logname").onchange = loadLog;
+setInterval(() => { if (!$("#logs").hidden && $("#autolog").checked) loadLog(); }, 3000);
+
+async function power(action) {
+  const words = {dashboard: "Restart the dashboard?", reboot: "Restart the console?", poweroff: "Power off the console?"};
+  if (!confirm(words[action])) return;
+  try { toast((await api("/api/power", {method: "POST", body: JSON.stringify({action})})).message); } catch (e) { toast(e.message); }
+}
+
+api("/api/info").then(() => { $("#login").hidden = true; $("#app").hidden = false; show("overview"); }).catch(() => {});
+</script>
+</body>
+</html>

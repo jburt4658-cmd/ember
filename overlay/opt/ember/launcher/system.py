@@ -361,6 +361,49 @@ class SystemMixin:
 
         self.run_task(sudo("/usr/local/sbin/ember-install", "--install", disk, mode), on_line, on_done)
 
+    # -------------------------------------------------------- developer mode ----
+    def open_devmode(self):
+        active = subprocess.run(["systemctl", "is-active", "ember-portal"], capture_output=True,
+                                text=True).stdout.strip() == "active"
+        if not active:
+            self.modal = {"title": "Developer mode",
+                          "lines": ["The Device Portal lets you manage EMBER from a browser on your",
+                                    "PC: upload games you're making, ROMs and BIOS files, read logs,",
+                                    "and restart the console.",
+                                    "",
+                                    "Anyone on your network with the PIN shown here can use it while",
+                                    "it's on. It turns off when the console restarts."],
+                          "options": [("Turn on", self.devmode_on), ("Close", None)], "sel": 0, "wide": True}
+            return
+        try:
+            pin = open("/run/ember-portal/pin").read().strip()
+        except OSError:
+            pin = "(starting…)"
+        st = last_json(subprocess.run(["sudo", "-n", "/usr/local/sbin/ember-net", "status"],
+                                      capture_output=True, text=True, timeout=10).stdout)
+        ips = [w["ip"] for w in st.get("wired", []) if w.get("ip")] + ([st["wifi"]["ip"]] if st.get("wifi", {}).get("ip") else [])
+        where = [f"    http://{ip}:8080" for ip in ips] or ["    (not connected to a network yet)"]
+        self.modal = {"title": "Developer mode is on",
+                      "lines": ["On a PC on the same network, open:"] + where +
+                               ["", f"Then log in with this PIN:    {' '.join(pin)}"],
+                      "options": [("Close", None), ("Turn off", self.devmode_off)], "sel": 0, "wide": True}
+
+    def devmode_on(self):
+        self.show_toast("Starting the Device Portal…")
+
+        def done(rc, lines):
+            for _ in range(20):                      # the PIN file appears once it's up
+                if os.path.exists("/run/ember-portal/pin"):
+                    break
+                time.sleep(0.1)
+            self.open_devmode()
+
+        self.run_task(sudo("/usr/bin/systemctl", "start", "ember-portal"), on_done=done)
+
+    def devmode_off(self):
+        self.run_task(sudo("/usr/bin/systemctl", "stop", "ember-portal"),
+                      on_done=lambda rc, l: self.show_toast("Developer mode is off"))
+
     # --------------------------------------------------------------- reset ----
     def open_reset(self):
         self.modal = {"title": "Reset EMBER",

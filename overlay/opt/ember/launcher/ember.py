@@ -731,13 +731,14 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             ("help", "Adding games", "Store, USB drives, BIOS files"),
             ("controllers", "Controllers", "Pair an Xbox controller"),
             ("info", "System info", "Drives and version"),
+            ("devmode", "Developer mode", "Device Portal for your PC"),
             ("reboot", "Restart", "Restart the console"),
             ("poweroff", "Power off", "Shut down the console"),
         ]
         items = []
         for i, (key, title, sub) in enumerate(entries):
             r, c = divmod(i, 4)
-            items.append(Item((60 + c * 293, 112 + r * 196, 277, 180), "setting",
+            items.append(Item((60 + c * 293, 104 + r * 176, 277, 162), "setting",
                               {"key": key, "title": title, "sub": sub}))
         return items
 
@@ -821,6 +822,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
                 self.open_network()
             elif key == "controllers":
                 self.open_pairing()
+            elif key == "devmode":
+                self.open_devmode()
             elif key == "update":
                 self.open_update()
             elif key in ("reboot", "poweroff"):
@@ -1295,10 +1298,10 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
             danger = key in ("poweroff", "reboot")
             self.draw_panel(s, r, PANEL_HI if not danger else (62, 42, 38), PANEL)
             self.draw_setting_glyph(s, key, (r.left + 28, r.top + 28))
-            self.text(s, it.data["title"], (r.left + 26, r.bottom - 72), 24, TEXT, "Bold")
+            self.text(s, it.data["title"], (r.left + 26, r.bottom - 66), 24, TEXT, "Bold")
             sub_col = EMBER_HOT if (key == "update" and self.update_available) else TEXT_DIM
             self.text(s, fit_text(self.fonts.get(16, "Medium"), it.data["sub"], r.width - 40),
-                      (r.left + 26, r.bottom - 40), 16, sub_col, "Medium")
+                      (r.left + 26, r.bottom - 36), 16, sub_col, "Medium")
             if key == "update" and self.update_available:
                 pygame.draw.circle(s, EMBER, (r.right - 26, r.top + 26), 8)
 
@@ -1419,6 +1422,10 @@ class App(SystemMixin, StoreMixin, FirstRunMixin):
         elif key == "reboot":
             pygame.draw.arc(s, col, (x, y, 38, 38), 1.0, 6.0, 4)
             pygame.draw.polygon(s, col, [(x + 26, y - 2), (x + 36, y + 6), (x + 24, y + 11)])
+        elif key == "devmode":
+            pygame.draw.rect(s, col, (x - 2, y + 2, 42, 32), 3, border_radius=5)
+            pygame.draw.lines(s, col, False, [(x + 6, y + 12), (x + 12, y + 18), (x + 6, y + 24)], 3)
+            pygame.draw.line(s, col, (x + 16, y + 25), (x + 28, y + 25), 3)
         elif key == "controllers":
             pygame.draw.rect(s, col, (x - 4, y + 8, 46, 26), border_radius=13)
             pygame.draw.rect(s, (30, 26, 26), (x + 3, y + 18, 12, 4))

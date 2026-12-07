@@ -1,0 +1,13 @@
+[Unit]
+Description=EMBER Device Portal (Developer mode)
+After=network-online.target ember-home.service
+
+[Service]
+User=ember
+Group=ember
+Environment=HOME=/home/ember
+RuntimeDirectory=ember-portal
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /opt/ember/portal/server.py
+Restart=on-failure
+# The launcher turns this on/off (Settings > Developer mode); it is not enabled at boot.
