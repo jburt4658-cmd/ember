@@ -3,7 +3,8 @@
 Every screen registers the places that can be tapped while it draws
 (self.hit(rect, select, action)); a tap selects that thing and presses A
 (or the given action), exactly as if the controller had done it. Dragging
-scrolls the Library and Store; a sideways swipe changes tab; a tap outside a
+scrolls the Library and Store; a sideways swipe changes tab (on Home it
+moves the carousel); a tap outside a
 pop-up closes it.
 
 SDL turns touches into mouse events in the dashboard's own 1280x720
@@ -61,7 +62,12 @@ class TouchMixin:
             if not p["drag"] and (abs(dx) > TAP_SLOP or abs(dy) > TAP_SLOP):
                 p["drag"] = True
                 p["swipe"] = abs(dx) > abs(dy)
-            if p["drag"] and not p["swipe"] and self.modal and self.modal.get("kind") == "list":
+            if p["drag"] and p["swipe"] and self.tab == 0 and not self.modal and not self.setup \
+                    and 90 < p["pos"][1] < 520:
+                # Home: the carousel follows the finger.
+                p["carousel"] = True
+                self.home_drag(dx)
+            elif p["drag"] and not p["swipe"] and self.modal and self.modal.get("kind") == "list":
                 # Drag a list: one row per 56 px.
                 m = self.modal
                 start = p.setdefault("list_sel", m["sel"])
@@ -75,6 +81,9 @@ class TouchMixin:
         if t == pygame.MOUSEBUTTONUP and ev.button == 1 and self.press:
             p, self.press = self.press, None
             dx = ev.pos[0] - p["pos"][0]
+            if p.get("carousel"):
+                self.home_drag(dx, done=True)
+                return True
             if p["drag"]:
                 if p["swipe"] and abs(dx) > SWIPE_MIN and not self.modal and not self.setup:
                     self.switch_tab(-1 if dx > 0 else 1)

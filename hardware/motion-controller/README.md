@@ -8,6 +8,11 @@ LIS3DH accelerometer) + a **32x32 HUB75 RGB LED panel**.
 - `firmware/ember_motion/`: the controller's firmware (Arduino)
 - `tools/marble.py`: test from your PC: tilt to roll a marble on the panel
 
+What the panel shows on a console: on the Home screen, the cover of the game
+in the middle of the carousel (or the dock button's icon); while a game runs,
+the game's own drawing, or the controller's animations in the game's colour;
+anywhere else, the controller's own idle screen.
+
 ## Build and flash
 
 1. Arduino IDE > Boards Manager: install **esp32** by Espressif (3.x).

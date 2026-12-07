@@ -29,6 +29,8 @@ from firstrun import FirstRunMixin  # noqa: E402
 from guide import GuideMixin  # noqa: E402
 from touch import TouchMixin  # noqa: E402
 from oobe import OobeMixin  # noqa: E402
+from home import HomeMixin  # noqa: E402
+from matrix import MatrixMixin  # noqa: E402
 import factory  # noqa: E402
 
 try:
@@ -552,7 +554,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin, HomeMixin, MatrixMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -591,6 +593,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         self.store_init()
         self.rescan()
         if not self.factory:
+            self.matrix_init()      # the Motion Controller's panel follows Home
             self.system_init()      # (no setup, updates or first run in factory test mode)
 
     # ---- setup ------------------------------------------------------------
@@ -764,10 +767,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         bd = self.__dict__.setdefault("bd", {"cur": None, "prev": None, "t": 1.0, "key": None, "vis": 0.0})
         g = None
         if self.tab == 0 and not self.setup:
-            cur = self.current()
-            if cur and cur.kind in ("hero", "game"):
-                g = cur.data["game"]
-            else:
+            g = self.home_selected_game()
+            if g is None:
                 recent = self.recent_games()
                 g = recent[0] if recent else None
         if self.tab != 0:
@@ -887,22 +888,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         return sum(1 for g in self.games if g["system"] == key)
 
     def build_home(self):
-        items = []
-        recent = self.recent_games()
-        if recent:
-            items.append(Item((60, 112, 560, 315), "hero", {"game": recent[0]}))
-        else:
-            items.append(Item((60, 112, 560, 315), "welcome"))
-        tw, th = 285, 152
-        for i, kind in enumerate(("storetile", "allgames", "retrotile", "settingstile")):
-            x = 640 + (i % 2) * (tw + 10)
-            y = 112 + (i // 2) * (th + 11)
-            items.append(Item((x, y, tw, th), kind))
-        row_y, rw, rh = 490, 220, 168
-        row = recent[1:6] if recent else [g for g in self.games if g["system"] == "ember"][:5]
-        for i, g in enumerate(row):
-            items.append(Item((60 + i * (rw + 15), row_y, rw, rh), "game", {"game": g}))
-        return items
+        return self.build_home_carousel()     # home.py
 
     def library_games(self):
         if self.lib_filter is None:
@@ -990,6 +976,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         self.ensure_visible()
 
     def activate(self, it):
+        if self.home_activate(it):     # Home's carousel and dock (home.py)
+            return
         k = it.kind
         if k in ("hero", "game"):
             self.launch(it.data["game"])
@@ -1262,7 +1250,9 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             elif a in (B, START):
                 self.modal = None
             return
-        if a in DIRS:
+        if a in DIRS and self.tab == 0:
+            self.home_nav(a)
+        elif a in DIRS:
             items = self.items()
             if items:
                 self.focus[self.tab] = nav_pick(items, self.focus[self.tab], a)
@@ -1317,6 +1307,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             self.input.repeats(actions)
             self.poll_tasks()
             self.oobe_tick()
+            self.matrix_tick()
             for a in actions:
                 self.on_action(a)
 
@@ -1361,6 +1352,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             self.scroll = self.scroll_target
         if self.tab_anim < 1.0:
             self.tab_anim = min(1.0, self.tab_anim + 0.12)
+            moving = True
+        if self.tab == 0 and self.home_animate():
             moving = True
         # Home backdrop crossfade, and fading it in/out when changing tabs.
         self.update_backdrop()
@@ -1429,16 +1422,14 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         dx = int((1 - ease) * 40)
         items = self.items()
         if self.tab == 0:
-            label = "Recently played" if self.recent_games() else ("Your games" if any(g["system"] == "ember" for g in self.games) else "")
-            if label:
-                r = self.text(page, label, (60 + dx, 452), 20, TEXT, "Bold")
-                pygame.draw.rect(page, EMBER, (r.left, r.bottom + 5, 22, 3), border_radius=2)
+            self.draw_home(page, dx)       # home.py
+            items = []
         if self.tab == 2:
             self.draw_store_header(page, dx)
         if self.tab == 1 and not self.library_games():
             self.text(page, "No games here yet", (W // 2, 330), 30, TEXT, "Bold", "midtop")
             self.text(page, "Settings  ›  Adding games shows where to put them.", (W // 2, 374), 20, TEXT_DIM, "Regular", "midtop")
-        cur = self.current()
+        cur = self.current() if items else None
         for it in items:
             if it is not cur:
                 self.draw_item(page, it, dx)
@@ -1467,6 +1458,11 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
 
     def draw_topbar(self, s):
         self.draw_logo(s, (60, 24))
+        if self.tab != 0:
+            self.draw_tabs(s)       # (Home has its dock instead: just the status bar)
+        self.draw_status(s)
+
+    def draw_tabs(self, s):
         # Sliding highlight behind the selected tab.
         px, pw = getattr(self, "tab_pill", None) or self.tab_rects()[self.tab]
         pill = pygame.Surface((int(pw) + 36, 42), pygame.SRCALPHA)
@@ -1478,6 +1474,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             active = i == self.tab
             self.text(s, name, (x, 41), 21, TEXT if active else TEXT_FAINT, "Bold", "midleft")
             self.hit((x - 18, 14, w + 36, 54), (lambda i=i: self.goto_tab(i)), None)
+
+    def draw_status(self, s):
         # Right: status icons, then the date and time.
         r = self.text(s, time.strftime("%H:%M"), (W - 60, 41), 24, TEXT, "Bold", "midright")
         d = self.text(s, time.strftime("%a %d %b").replace(" 0", " "), (r.left - 14, 42), 17, TEXT_DIM, "SemiBold", "midright")
