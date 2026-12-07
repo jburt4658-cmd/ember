@@ -163,11 +163,12 @@ counts time or moves things by `delta`, cap it, e.g. `delta = min(delta, 0.1)`.
 
 ## Making games run well
 
-Games run on the **EMBER handheld**: an AMD processor with built-in graphics,
-like other handheld gaming PCs. That's plenty for 2D and for 3D designed with
-care, but it isn't a desktop graphics card, and it runs on a battery: the
-lighter your game, the longer the battery lasts and the cooler the handheld
-stays. Aim for **60 FPS, or at least a steady 30**, on the handheld itself.
+Games run on the **EMBER handheld**: an AMD processor whose built-in graphics
+are roughly as fast as a **GeForce GTX 1650** desktop card. That comfortably
+runs most indie 3D games at 60 FPS, and bigger 3D games at medium settings.
+It runs on a battery, though: the lighter your game, the longer the battery
+lasts and the cooler the handheld stays. Aim for **60 FPS, or at least a steady
+30**, on the handheld itself.
 
 ### Measuring
 
@@ -190,11 +191,11 @@ Godot games also write `Project FPS: …` to **Logs > Last game** every second.
 
 ### Lighter on the graphics chip (GPU)
 
-- **Renderer**: in Godot, **Mobile** or **Compatibility** (Project Settings >
-  Rendering > Renderer) are much lighter than **Forward+**. The handheld can
-  run Forward+, but its effects (SSR, SSIL, SDFGI, volumetric fog) are
-  expensive: use them sparingly, or not at all, if you want 60 FPS and good
-  battery life.
+- **Renderer**: in Godot, **Forward+** runs well on the handheld. Its most
+  expensive effects (SDFGI, volumetric fog, SSR, SSIL) are where the frame
+  rate goes: turn them on only where they matter, or offer them as a setting.
+  **Mobile** or **Compatibility** (Project Settings > Rendering > Renderer) are
+  much lighter if you want maximum battery life.
 - **Render at a lower resolution**: a 3D resolution scale of 0.6–0.8
   (Godot: `rendering/scaling_3d/scale`) is the single biggest win.
 - **Shadows**: smaller shadow maps, harder (fewer filter samples), and a
@@ -214,7 +215,8 @@ Godot games also write `Project FPS: …` to **Logs > Last game** every second.
 
 ### A good order to try
 
-1. Try the Mobile or Compatibility renderer and check the FPS.
+1. Turn off the expensive Forward+ effects (or try the Mobile renderer) and
+   check the FPS.
 2. Lower the resolution scale, then the shadow settings, then turn MSAA off.
 3. If the graphics chip still isn't maxed out but FPS is low, cut physics ticks
    and object counts.
