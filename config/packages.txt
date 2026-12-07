@@ -22,6 +22,9 @@ x11-xserver-utils
 # RetroArch (the Retro app) needs it
 libxinerama1
 libgl1-mesa-dri
+# Vulkan GPU drivers: Godot 4 / Unity games render with Vulkan (left out of the small base system)
+mesa-vulkan-drivers
+libvulkan1
 libegl1
 libgl1
 # (Emulation is the separate "Retro" app in the Store: see store/app-src/retro)

@@ -75,7 +75,6 @@ log "Installing packages"
 inchroot apt-get update
 inchroot apt-get install -y --no-install-recommends $(grep -v '^#' "$HERE/config/packages.txt" | xargs)
 inchroot apt-get upgrade -y
-inchroot apt-get purge -y --auto-remove mesa-vulkan-drivers >/dev/null 2>&1 || true
 # Also strip those paths from packages installed before the exclude list existed.
 find "$CHROOT/usr/share/fonts/truetype/noto" -type f ! -name NotoSans-Black.ttf -delete 2>/dev/null || true
 find "$CHROOT/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
