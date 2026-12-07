@@ -609,6 +609,7 @@ class SystemMixin:
             idx = first + i
             row = pygame.Rect(r.left + 30, y, r.width - 60, 52)
             sel = idx == m["sel"]
+            self.hit(row, (lambda idx=idx: m.__setitem__("sel", idx)))
             pygame.draw.rect(s, EMBER if sel else PANEL_HI, row, border_radius=12)
             col = DARK_TEXT if sel else TEXT
             self.text(s, net["ssid"][:40], (row.left + 20, row.centery), 20, col, "Bold", "midleft")
@@ -711,7 +712,7 @@ class SystemMixin:
         return False
 
     def draw_keyboard(self, s, m):
-        r = self.modal_frame(s, 900, 560, m["title"])
+        r = self.modal_frame(s, 900, 560, m["title"], outside=None)   # (B deletes here)
         box = pygame.Rect(r.left + 36, r.top + 84, r.width - 72, 56)
         pygame.draw.rect(s, (24, 22, 22), box, border_radius=12)
         pygame.draw.rect(s, EMBER, box, 2, border_radius=12)
@@ -738,6 +739,7 @@ class SystemMixin:
             for ci, key in enumerate(row):
                 kr = pygame.Rect(x, y, widths[ci], 52)
                 sel = ri == m["row"] and ci == m["col"]
+                self.hit(kr, (lambda ri=ri, ci=ci: m.update(row=ri, col=ci)))
                 active = special and ((key == "Shift" and m["layer"] == "upper") or (key == "#+=" and m["layer"] == "symbols"))
                 bg = EMBER if sel else ((90, 70, 60) if active else PANEL_HI)
                 if special and key == "Done" and not sel:
@@ -818,6 +820,7 @@ class SystemMixin:
 
         def button(label, sel, yy, wide=False):
             b = pygame.Rect(x - 6, yy, (r.width - 60) if wide else 300, 50)
+            self.hit(b)
             pygame.draw.rect(s, EMBER if sel else PANEL_HI, b, border_radius=12)
             self.text(s, label, (b.left + 20, b.centery), 20, DARK_TEXT if sel else TEXT, "Bold", "midleft")
             return b
@@ -859,6 +862,7 @@ class SystemMixin:
             b1 = pygame.Rect(x - 6, r.bottom - 86, 330, 50)
             b2 = pygame.Rect(b1.right + 16, b1.top, 330, 50)
             for i, (b, label) in enumerate(((b1, "Restart now"), (b2, "Later"))):
+                self.hit(b, (lambda i=i: m.__setitem__("sel", i)))
                 pygame.draw.rect(s, EMBER if m["sel"] == i else PANEL_HI, b, border_radius=12)
                 self.text(s, label, (b.left + 20, b.centery), 20, DARK_TEXT if m["sel"] == i else TEXT, "Bold", "midleft")
         elif st == "failed":
@@ -884,13 +888,14 @@ class SystemMixin:
             lines.append(cur)
         return lines[:max_lines]
 
-    def modal_frame(self, s, w, h, title):
+    def modal_frame(self, s, w, h, title, outside="b"):
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
         shade.fill((8, 6, 6, 175))
         s.blit(shade, (0, 0))
         r = pygame.Rect(0, 0, w, h)
         r.center = (W // 2, H // 2)
         self.draw_card(s, r)
+        self.hit_modal(r, outside)
         self.text(s, title, (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
         return r
 

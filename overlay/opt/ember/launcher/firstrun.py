@@ -183,6 +183,7 @@ class FirstRunMixin:
         sub = self.fonts.render("Let's get your controller connected.", 24, TEXT_DIM, "Medium")
         sub.set_alpha(int(255 * min(1.0, max(0.0, (t - 0.6) / 0.8))))
         s.blit(sub, sub.get_rect(midtop=(W // 2, 410)))
+        self.hit((0, 0, W, H))   # tap: skip the animation
         if t > 3.2:
             self.setup["firstrun"] = "controller"
             self.open_pairing(first_run=True)
@@ -257,3 +258,9 @@ class FirstRunMixin:
         elif st != "connected":
             hint = "B: close"
         self.text(s, hint, (60, H - 46), 17, TEXT_FAINT, "SemiBold")
+        if st != "connected":
+            # Touch: a Skip / Close button.
+            b = pygame.Rect(W - 60 - 150, H - 74, 150, 48)
+            pygame.draw.rect(s, PANEL_HI, b, border_radius=24)
+            self.text(s, "Skip" if p.get("first_run") else "Close", b.center, 18, TEXT, "Bold", "center")
+            self.hit(b, None, "b")

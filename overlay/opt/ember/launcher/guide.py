@@ -241,6 +241,19 @@ class GuideMixin:
                 if is_guide(ev):
                     actions.append("guide")
                     continue
+                if ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
+                    # Touch / mouse: tap a row to pick it, tap the game to resume.
+                    for r, i in g.get("rects", []):
+                        if r.collidepoint(ev.pos):
+                            g["sel"] = i
+                            actions.append("a")
+                            break
+                    else:
+                        if ev.pos[0] > SIDEBAR_W:
+                            actions.append("b")
+                    continue
+                if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION):
+                    continue
                 if ev.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED,
                                getattr(pygame, "CONTROLLERDEVICEADDED", -1),
                                getattr(pygame, "CONTROLLERDEVICEREMOVED", -1)):
@@ -339,9 +352,10 @@ class GuideMixin:
         pygame.draw.line(s, (62, 57, 55), (x, 214), (panel.right - 40, 214))
 
         y = 236
-        t = time.monotonic()
+        g["rects"] = []
         for i, (key, label, hint) in enumerate(items):
             r = pygame.Rect(x - 14, y, SIDEBAR_W - 52, 64)
+            g["rects"].append((r, i))
             sel = i == g["sel"]
             danger = key == "quit"
             if sel:

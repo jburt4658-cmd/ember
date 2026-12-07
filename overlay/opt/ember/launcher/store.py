@@ -268,6 +268,7 @@ class StoreMixin:
             for i, (label, _w) in enumerate(self.store_buttons(m)):
                 b = pygame.Rect(bx, r.bottom - 96, 230, 54)
                 sel = i == m["sel"]
+                self.hit(b, (lambda i=i: m.__setitem__("sel", i)))
                 hot = (226, 74, 58) if label == "Uninstall" else EMBER
                 pygame.draw.rect(s, hot if sel else PANEL_HI, b, border_radius=12)
                 self.text(s, label, b.center, 20, DARK_TEXT if sel else TEXT, "Bold", "center")

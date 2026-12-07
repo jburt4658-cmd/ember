@@ -27,6 +27,7 @@ from system import SystemMixin  # noqa: E402
 from store import StoreMixin  # noqa: E402
 from firstrun import FirstRunMixin  # noqa: E402
 from guide import GuideMixin  # noqa: E402
+from touch import TouchMixin  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -545,7 +546,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -577,6 +578,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
         self.update_available = False
         self.setup = None
         self.item_class = Item
+        self.touch_init()
         self.store_init()
         self.rescan()
         self.system_init()
@@ -1246,6 +1248,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
                 if self.system_event(ev):
                     self.dirty = True
                     continue
+                if self.touch_event(ev):
+                    continue
                 self.input.handle(ev, actions)
             self.input.repeats(actions)
             self.poll_tasks()
@@ -1346,6 +1350,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
 
     def draw(self):
         s = self.screen
+        self.hits = []
         self.draw_backdrop(s)
         if self.setup:
             self.draw_setup(s)
@@ -1408,6 +1413,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
             x, w = self.tab_rects()[i]
             active = i == self.tab
             self.text(s, name, (x, 41), 21, TEXT if active else TEXT_FAINT, "Bold", "midleft")
+            self.hit((x - 18, 14, w + 36, 54), (lambda i=i: self.goto_tab(i)), None)
         # Right: status icons, then the date and time.
         r = self.text(s, time.strftime("%H:%M"), (W - 60, 41), 24, TEXT, "Bold", "midright")
         d = self.text(s, time.strftime("%a %d %b").replace(" 0", " "), (r.left - 14, 42), 17, TEXT_DIM, "SemiBold", "midright")
@@ -1495,6 +1501,11 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
             return  # hide grid rows scrolled under the filter chips
         t = it.focus_t
         k = it.kind
+        if not self.modal and not self.setup:
+            items = self.items()
+            if it in items:
+                idx = items.index(it)
+                self.hit(r, (lambda idx=idx: self.focus.__setitem__(self.tab, idx)))
         if k == "chip":
             active = it.data["filter"] == self.lib_filter
             col = EMBER if active else mix(PANEL, PANEL_HI, t)
@@ -1753,6 +1764,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
         r = pygame.Rect(0, 0, pw, ph)
         r.center = (W // 2, H // 2)
         self.draw_card(s, r)
+        self.hit_modal(r)
         self.text(s, m["title"], (r.left + 36, r.top + 30), 30, TEXT, "ExtraBold")
         y = r.top + 84
         for ln in lines:
@@ -1762,6 +1774,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
         for i, (label, _v) in enumerate(m["options"]):
             o = pygame.Rect(r.left + 30, y, pw - 60, 48)
             sel = i == m["sel"]
+            self.hit(o, (lambda i=i: m.__setitem__("sel", i)))
             hot = (226, 74, 58) if m.get("danger") == i else EMBER
             pygame.draw.rect(s, hot if sel else (56, 51, 50), o, border_radius=12)
             if sel:
