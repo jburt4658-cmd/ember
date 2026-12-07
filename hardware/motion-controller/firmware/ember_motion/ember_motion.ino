@@ -329,7 +329,7 @@ void fxStars(uint32_t t) {
 }
 
 void drawIdle(uint32_t t) {
-  if (!connected) {
+  if (!connected && !usbStreaming) {           // no console over Bluetooth or USB
     drawPairing(t);
   } else {
     uint8_t fx = ambientEffect ? ambientEffect : 1 + (t / 15000) % 5;   // a new one every 15 s
