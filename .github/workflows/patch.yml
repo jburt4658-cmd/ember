@@ -1,0 +1,89 @@
+name: Publish file update
+
+# Run from the Actions tab: "Publish file update" -> Run workflow.
+# Sends consoles just the system files that changed since the latest build
+# (no new system image, no ISO: about a minute). Dashboard-only changes take
+# effect straight away; other files after the console restarts.
+#
+# Some changes need a full build (packages, the kernel, systemd units,
+# build.sh...): this workflow lists them and stops. Use "Build and publish
+# EMBER release" for those.
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "What's new (shown on the console's update screen)"
+        required: true
+        default: "Bug fixes and improvements."
+      version:
+        description: "Version shown to players (blank: the build's version + .N, e.g. 2.5.1)"
+        required: false
+        default: ""
+      required:
+        description: "Required update (consoles must install it before playing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: signing          # the update key, default branch only (docs/security.md)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # (the build's tag, to compare with)
+
+      - name: Add signing key
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the UPDATE_SIGNING_KEY secret to the signing environment first (docs/security.md)"; exit 1; fi
+          mkdir -p keys
+          printf '%s\n' "$KEY" > keys/update.key
+          chmod 600 keys/update.key
+          diff <(openssl pkey -in keys/update.key -pubout) overlay/etc/ember/update.pub \
+            || { echo "::error::UPDATE_SIGNING_KEY doesn't match overlay/etc/ember/update.pub"; exit 1; }
+
+      - name: Make the file update
+        env:
+          NOTES: ${{ inputs.notes }}
+          VERSION: ${{ inputs.version }}
+          REQUIRED: ${{ inputs.required && '--required' || '' }}
+        run: |
+          python3 tools/make-patch.py out --notes "$NOTES" ${VERSION:+--version "$VERSION"} $REQUIRED --key keys/update.key
+          rm -f keys/update.key
+
+      - name: Publish
+        run: |
+          TAG=$(python3 -c "import json; m=json.load(open('out/patch.json')); print('v%s-build%d' % (m['base_version'], m['base_build']))")
+          # Files first, then the signed list (consoles ignore a list whose
+          # signature doesn't match yet, for the moment between the two).
+          for f in out/p*-*; do
+            for i in 1 2 3 4; do gh release upload "$TAG" "$f" --clobber && break; sleep $((i * 10)); done
+          done
+          for f in out/patch.sig out/patch.json; do
+            for i in 1 2 3 4; do gh release upload "$TAG" "$f" --clobber && break; sleep $((i * 10)); done
+          done
+          # Tidy: files from earlier file updates that this one doesn't use.
+          keep=$(ls out | tr '\n' ' ')
+          gh release view "$TAG" --json assets -q '.assets[].name' | grep -E '^p[0-9]+-[0-9a-f]{24}$' | while read -r a; do
+            case " $keep " in *" $a "*) ;; *) gh release delete-asset "$TAG" "$a" -y || true ;; esac
+          done
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          m = json.load(open("out/patch.json"))
+          print(f"### File update {m['patch']} for build {m['base_build']}: EMBER {m['version']}\n")
+          print("Takes effect: " + ("straight away (the dashboard restarts)" if m["restart"] == "dashboard" else "when the console restarts") + "\n")
+          for p, f in sorted(m["files"].items()):
+              print(f"- `{p}` ({f['size']} bytes)")
+          for p in m["remove"]:
+              print(f"- `{p}` (removed)")
+          EOF

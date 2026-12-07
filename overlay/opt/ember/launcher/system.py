@@ -36,6 +36,18 @@ def human_size(n):
     return f"{gb:.0f} GB" if gb >= 10 else f"{gb:.1f} GB"
 
 
+def download_size(n):
+    """A download's size for people: MB, or KB for a small file update."""
+    if n >= 1048576:
+        return f"{n // 1048576} MB"
+    return f"{max(1, n // 1024)} KB"
+
+
+def restarts_dashboard(lines):
+    """A file update that only changed the dashboard: restarting it is enough."""
+    return "RESTART dashboard" in lines
+
+
 def is_installed():
     forced = os.environ.get("EMBER_FORCE_MODE")
     if forced:
@@ -160,6 +172,8 @@ class SystemMixin:
                 busy = True
             if len(t.lines) != seen:
                 self.dirty = True  # new progress to show
+        if getattr(self, "restart_at", None) and time.monotonic() > self.restart_at:
+            self.restart_dashboard()
         if getattr(self, "retry_at", None) and time.monotonic() > self.retry_at:
             self.retry_at = None
             if self.setup and self.setup.get("required") and not self.modal:
@@ -215,8 +229,7 @@ class SystemMixin:
         def checked(rc, lines):
             res = last_json(lines)
             if res.get("available"):
-                mb = res.get("size", 0) // 1048576
-                self.setup.update(sub=f"Downloading EMBER {res.get('new_version', '')}  ({mb} MB)")
+                self.setup.update(sub=f"Downloading EMBER {res.get('new_version', '')}  ({download_size(res.get('size', 0))})")
                 self.required_download()
             elif res.get("error"):
                 offline = any(k in res["error"] for k in ("urlopen", "resolution", "Name or service", "unreachable", "timed out", "Network"))
@@ -249,6 +262,8 @@ class SystemMixin:
                 self.draw()
                 self.present()
                 time.sleep(2)
+                if restarts_dashboard(lines):
+                    self.restart_dashboard()
                 self.power("reboot")
             else:
                 err = error_of(lines, "The download stopped.")
@@ -791,8 +806,13 @@ class SystemMixin:
 
         def on_done(rc, lines):
             if rc == 0 and "DONE" in lines:
-                m["state"] = "ready"
                 self.update_available = False
+                if restarts_dashboard(lines):
+                    # A file update for the dashboard: it's in place, just restart it.
+                    m["state"] = "applied"
+                    self.restart_at = time.monotonic() + 1.8
+                    return
+                m["state"] = "ready"
                 self.build()
             else:
                 m["state"] = "failed"
@@ -800,10 +820,18 @@ class SystemMixin:
 
         self.run_task(sudo("/usr/local/sbin/ember-update", "apply"), on_line, on_done)
 
+    def restart_dashboard(self):
+        """Start the dashboard again (a file update changed it): same process
+        slot, so the session doesn't notice."""
+        import sys
+        import pygame as real
+        real.quit()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
     def update_action(self, a):
         m = self.modal
         st = m["state"]
-        if st == "downloading":
+        if st in ("downloading", "applied"):
             return  # can't cancel mid-download (the new slot would be half-written)
         if st == "available":
             if a == A:
@@ -854,7 +882,8 @@ class SystemMixin:
             button("OK", True, r.bottom - 86, wide=True)
         elif st == "available":
             self.text(s, f"EMBER {info.get('new_version', '')} is available", (x, y), 28, TEXT, "Bold")
-            self.text(s, f"You have {cur}  ·  download {info.get('size', 0) // 1048576} MB", (x, y + 44), 18, TEXT_DIM, "Medium")
+            how = "  ·  no restart needed" if info.get("restart") == "dashboard" else ""
+            self.text(s, f"You have {cur}  ·  download {download_size(info.get('size', 0))}{how}", (x, y + 44), 18, TEXT_DIM, "Medium")
             for i, ln in enumerate(self.wrap_lines(info.get("notes", ""), 18, r.width - 80, 3)):
                 self.text(s, ln, (x, y + 84 + i * 26), 18, TEXT, "Regular")
             button("Download and install", True, r.bottom - 86, wide=True)
@@ -867,6 +896,9 @@ class SystemMixin:
             fill.width = max(12, int(bar.width * m["pct"] / 100))
             pygame.draw.rect(s, EMBER, fill, border_radius=6)
             self.text(s, f"{m['step']}  ·  {m['pct']}%", (x, y + 136), 18, TEXT_DIM, "SemiBold")
+        elif st == "applied":
+            self.text(s, f"Updated to EMBER {info.get('new_version', '')}", (x, y), 28, TEXT, "Bold")
+            self.text(s, "Restarting the dashboard…", (x, y + 44), 18, TEXT_DIM, "Medium")
         elif st == "ready":
             self.text(s, "Update ready", (x, y), 28, TEXT, "Bold")
             self.text(s, "Restart to finish. If anything goes wrong, EMBER goes back", (x, y + 44), 18, TEXT_DIM, "Medium")

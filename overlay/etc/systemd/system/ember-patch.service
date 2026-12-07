@@ -1,0 +1,14 @@
+[Unit]
+Description=EMBER file update (put changed system files in place)
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target ember-home.service
+ConditionKernelCommandLine=ember.installed=1
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ember-update boot-patch
+
+[Install]
+WantedBy=sysinit.target

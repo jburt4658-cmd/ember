@@ -6,11 +6,23 @@
     ember-update apply       download it into the unused slot ("PROGRESS n msg" lines)
     ember-update mark-good   the running version booted fine: keep it
     ember-update ack         clear the "rolled back" notice
+    ember-update boot-patch  at boot (ember-patch.service): put the file update in place
 
 The update server holds manifest.json, manifest.sig and the files the manifest
 lists. manifest.sig is an Ed25519 signature checked against
 /etc/ember/update.pub, and every file is checked against the manifest's SHA-256,
 so a tampered or broken download is never booted.
+
+File updates: between full builds, the server can also hold patch.json and
+patch.sig (same key): a list of individual system files changed since the build
+the console runs (tools/make-patch.py, the "Publish file update" workflow). No
+new system image: the console downloads just those files, keeps them next to
+its system slot (images/<slot>/patch/) and puts them over the system at every
+boot, before anything else starts. A dashboard-only change takes effect at
+once (the dashboard restarts); anything else after a restart. A file update
+that never reaches the dashboard is dropped at the next boot, back to the
+plain build. File updates are cumulative: the newest has every change since
+the build, so a console only ever needs the latest one.
 """
 import hashlib
 import json
@@ -128,6 +140,17 @@ def fetch(url, timeout=20):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def signed(raw, sig):
+    """Is `sig` a valid signature of `raw` by the EMBER update key?"""
+    with tempfile.TemporaryDirectory() as d:
+        mp, sp = os.path.join(d, "m"), os.path.join(d, "s")
+        open(mp, "wb").write(raw)
+        open(sp, "wb").write(sig)
+        ok = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", PUBKEY,
+                             "-rawin", "-in", mp, "-sigfile", sp], capture_output=True)
+    return ok.returncode == 0
+
+
 def get_manifest():
     base = update_url()
     if not base:
@@ -138,15 +161,11 @@ def get_manifest():
         raw = r.read(1_000_000)
     with fetch(base + "manifest.sig") as r:
         sig = r.read(4096)
-    with tempfile.TemporaryDirectory() as d:
-        mp, sp = os.path.join(d, "m"), os.path.join(d, "s")
-        open(mp, "wb").write(raw)
-        open(sp, "wb").write(sig)
-        ok = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", PUBKEY,
-                             "-rawin", "-in", mp, "-sigfile", sp], capture_output=True)
-    if ok.returncode != 0:
+    if not signed(raw, sig):
         raise RuntimeError("update signature is not valid")
     m = json.loads(raw)
+    if m.get("kind", "system") != "system":
+        raise RuntimeError("update manifest is malformed")
     m["_id"] = hashlib.sha256(raw).hexdigest()[:16]   # identifies this exact release
     for name in FILES:
         f = m["files"][name]
@@ -160,11 +179,13 @@ def get_manifest():
 
 
 def cmd_status():
-    v, b = local_version()
+    v, b = shown_version()
     env = grubenv() if installed() else {}
+    p = installed_patch()
     out({"installed": installed(), "slot": current_slot(), "version": v, "build": b, "edition": edition(),
-         "rolledback": env.get("rolledback") == "1", "pending": env.get("pending") == "1",
-         "configured": bool(update_url())})
+         "patch": p["patch"] if p else 0,
+         "rolledback": env.get("rolledback") == "1" or os.path.exists(patch_dir() + ".rolledback"),
+         "pending": env.get("pending") == "1", "configured": bool(update_url())})
 
 
 def cmd_check():
@@ -178,6 +199,15 @@ def cmd_check():
                     "edition": edition(), "required": edition() == "base"})
     size = sum(m["files"][n]["size"] for n in FILES)
     avail = is_newer(m, b)
+    if not avail and edition() == "full":
+        p = available_patch()
+        if p:
+            return out({"available": True, "required": bool(p.get("required")), "edition": "full",
+                        "version": shown_version()[0], "build": b, "kind": "files",
+                        "new_version": str(p.get("version", "?")), "new_build": b,
+                        "notes": str(p.get("notes", ""))[:500], "size": patch_download_size(p),
+                        "restart": patch_restart(p)})
+    v = shown_version()[0]
     out({"available": avail, "required": avail and (edition() == "base" or bool(m.get("required"))),
          "edition": edition(), "version": v, "build": b,
          "new_version": str(m.get("version", "?")), "new_build": int(m.get("build", 0)),
@@ -285,6 +315,10 @@ def cmd_apply():
         fail(str(e)[:200])
     _, have = local_version()
     if not is_newer(m, have):
+        if edition() == "full":
+            p = available_patch()
+            if p:
+                return apply_patch(base, p)
         fail("already up to date")
     # For each file: unchanged (copy it from the running system), a patch from
     # the running system's copy (delta update), or the whole file.
@@ -440,16 +474,289 @@ def cmd_apply():
     progress(100, "Ready: restart to finish")
     print("DONE", flush=True)
 
+# ---------------------------------------------------------- file updates ----
+# Never touched by a file update, whatever a manifest says: these need a full
+# build (or aren't system files at all).
+ROOT = "/"          # where the system's files are (tests point it elsewhere)
+NOT_PATCHABLE = ("/boot/", "/dev/", "/proc/", "/sys/", "/run/", "/tmp/", "/home/", "/root/", "/var/",
+                 "/etc/systemd/", "/lib/systemd/", "/usr/lib/systemd/", "/etc/initramfs-tools/",
+                 "/lib/modules/", "/usr/lib/modules/", "/etc/skel/")
+
+
+def patch_dir(slot=None):
+    return os.path.join(MEDIUM, "images", slot or current_slot() or "none", "patch")
+
+
+def ok_path(p):
+    return (isinstance(p, str) and p.startswith("/") and os.path.normpath(p) == p and "\0" not in p
+            and len(p) < 400 and not any(p.startswith(x) for x in NOT_PATCHABLE))
+
+
+def check_patch(m, build):
+    """A file update's manifest, checked; raises if it's malformed or not for `build`."""
+    bad = RuntimeError("file update is malformed")
+    if m.get("kind") != "files" or not isinstance(m.get("patch"), int) or m["patch"] < 1:
+        raise bad
+    if m.get("base_build") != build:
+        raise RuntimeError(f"file update is for build {m.get('base_build')}, not {build}")
+    if m.get("restart") not in ("dashboard", "restart"):
+        raise bad
+    files, gone = m.get("files"), m.get("remove", [])
+    if not isinstance(files, dict) or not isinstance(gone, list) or not (files or gone):
+        raise bad
+    for path, f in files.items():
+        if not ok_path(path) or not isinstance(f, dict):
+            raise bad
+        if not isinstance(f.get("size"), int) or not isinstance(f.get("mode"), int) or f["mode"] & ~0o777:
+            raise bad
+        sha, asset = str(f.get("sha256", "")), str(f.get("asset", ""))
+        if len(sha) != 64 or not all(c in "0123456789abcdef" for c in sha):
+            raise bad
+        if not asset or not asset.replace(".", "").replace("-", "").replace("_", "").isalnum():
+            raise bad
+    if not all(ok_path(p) for p in gone):
+        raise bad
+    return m
+
+
+def read_signed(d, name):
+    """(manifest, raw, sig) of a stored file update, or None if missing or not genuine."""
+    try:
+        raw = open(os.path.join(d, name + ".json"), "rb").read()
+        sig = open(os.path.join(d, name + ".sig"), "rb").read()
+    except OSError:
+        return None
+    if not signed(raw, sig):
+        return None
+    try:
+        return json.loads(raw), raw, sig
+    except ValueError:
+        return None
+
+
+def installed_patch():
+    """The file update this slot uses (checked), or None."""
+    if not installed():
+        return None
+    got = read_signed(patch_dir(), "patch")
+    if not got:
+        return None
+    try:
+        return check_patch(got[0], local_version()[1])
+    except RuntimeError:
+        return None
+
+
+def shown_version():
+    """The version to show: the file update's, if there is one."""
+    v, b = local_version()
+    p = installed_patch()
+    return (str(p.get("version", v)) if p else v), b
+
+
+def available_patch():
+    """The server's file update for this build, if it's newer than the one we
+    have; None otherwise (no file update, or any problem with it: a file update
+    is optional, so problems just mean "nothing to do")."""
+    base = update_url()
+    if not base or not installed():
+        return None
+    if not base.startswith("https://") and not os.path.exists("/etc/ember/allow-http-updates"):
+        return None
+    try:
+        with fetch(base + "patch.json") as r:
+            raw = r.read(4_000_000)
+        with fetch(base + "patch.sig") as r:
+            sig = r.read(4096)
+        if not signed(raw, sig):
+            log("file update: signature is not valid (still uploading?)")
+            return None
+        p = check_patch(json.loads(raw), local_version()[1])
+    except Exception as e:
+        if "404" not in str(e):
+            log(f"file update: {e}")
+        return None
+    have = installed_patch()
+    if have and have["patch"] >= p["patch"]:
+        return None
+    failed = read_signed(patch_dir() + ".failed", "patch")
+    if failed and failed[0].get("base_build") == p["base_build"] and failed[0].get("patch", 0) >= p["patch"]:
+        return None              # this one didn't start last time: wait for a newer one
+    p["_raw"], p["_sig"] = raw, sig
+    return p
+
+
+def have_file(sha, size, where):
+    """A path to a local copy of the file with this SHA-256, if there is one."""
+    for path in where:
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) == size and file_sha256(path) == sha:
+                return path
+        except OSError:
+            pass
+    return None
+
+
+def patch_download_size(p):
+    old = os.path.join(patch_dir(), "files")
+    return sum(f["size"] for path, f in p["files"].items()
+               if not have_file(f["sha256"], f["size"], (os.path.join(old, f["sha256"]), real(path))))
+
+
+def patch_restart(p):
+    """"dashboard" if putting this file update in place now is enough, else "restart"."""
+    have = installed_patch()
+    if p["restart"] == "dashboard" and have:
+        # Files the old update changed but this one doesn't any more must go
+        # back to the build's own copies: only a restart does that.
+        if set(have["files"]) - set(p["files"]) - set(p.get("remove", [])):
+            return "restart"
+    return p["restart"]
+
+
+def real(path):
+    return os.path.join(ROOT, path.lstrip("/"))
+
+
+def put_files(m, d):
+    """Put a file update's files over the running system."""
+    for path, f in m["files"].items():
+        src = os.path.join(d, "files", f["sha256"])
+        path = real(path)
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+        tmp = path + ".ember-new"
+        shutil.copyfile(src, tmp)
+        os.chown(tmp, 0, 0)
+        os.chmod(tmp, f["mode"])
+        os.replace(tmp, path)
+    for path in m.get("remove", []):
+        try:
+            os.remove(real(path))
+        except FileNotFoundError:
+            pass
+    # Python caches compiled modules next to them; stale ones must go.
+    for path in m["files"]:
+        if path.endswith(".py"):
+            cache = os.path.join(os.path.dirname(real(path)), "__pycache__")
+            name = os.path.basename(path)[:-3] + "."
+            try:
+                for c in os.listdir(cache):
+                    if c.startswith(name):
+                        os.remove(os.path.join(cache, c))
+            except OSError:
+                pass
+
+
+def apply_patch(base, p):
+    restart = patch_restart(p)
+    d = patch_dir()
+    stage = d + ".new"
+    remount_rw()
+    os.makedirs(os.path.join(stage, "files"), exist_ok=True)
+    todo = list(p["files"].values())
+    total = sum(f["size"] for f in todo) or 1
+    done = 0
+    progress(2, "Downloading")
+    try:
+        for f in todo:
+            dest = os.path.join(stage, "files", f["sha256"])
+            path = next(k for k, v in p["files"].items() if v is f)
+            local = have_file(f["sha256"], f["size"], (dest, os.path.join(d, "files", f["sha256"]), real(path)))
+            if local and local != dest:
+                shutil.copyfile(local, dest)
+            elif not local:
+                start = done
+                download_part(base + f["asset"], dest, f["size"], f["sha256"],
+                              lambda n: progress(2 + 88 * (start + n) / total, "Downloading"))
+            done += f["size"]
+            progress(2 + 88 * done / total, "Downloading")
+    except Exception as e:
+        log("FAILED: " + traceback.format_exc())
+        fail(f"download stopped: {str(e)[:140]}")      # (the stage is kept: trying again carries on)
+    # Only the files this update lists stay.
+    keep = {f["sha256"] for f in todo}
+    for name in os.listdir(os.path.join(stage, "files")):
+        if name not in keep:
+            os.remove(os.path.join(stage, "files", name))
+    open(os.path.join(stage, "patch.json"), "wb").write(p["_raw"])
+    open(os.path.join(stage, "patch.sig"), "wb").write(p["_sig"])
+    progress(92, "Installing")
+    # "booted": the files are in use (or will be, from the next boot, which
+    # sets it). Reaching the dashboard clears it (mark-good); a boot that finds
+    # it still set drops the update.
+    open(os.path.join(stage, "pending"), "w").write("booted" if restart == "dashboard" else "new")
+    os.sync()
+    if os.path.exists(d):
+        shutil.rmtree(d + ".old", ignore_errors=True)
+        os.rename(d, d + ".old")
+    os.rename(stage, d)
+    shutil.rmtree(d + ".old", ignore_errors=True)
+    if os.path.exists(d + ".rolledback"):
+        os.remove(d + ".rolledback")
+    os.sync()
+    if restart == "dashboard":
+        try:
+            put_files(p, d)
+        except OSError as e:
+            log("FAILED putting files in place: " + traceback.format_exc())
+            restart = "restart"                       # the next boot puts them in place
+            open(os.path.join(d, "pending"), "w").write("new")
+            log(f"(will finish at the next restart: {e})")
+    log(f"file update {p['patch']} ready ({restart})")
+    progress(100, "Done" if restart == "dashboard" else "Ready: restart to finish")
+    print(f"RESTART {restart}", flush=True)
+    print("DONE", flush=True)
+
+
+def cmd_boot_patch():
+    """At boot: put this slot's file update over the system (or drop it if the
+    last boot with it never reached the dashboard)."""
+    if not installed() or edition() != "full":
+        return
+    d = patch_dir()
+    if not os.path.isdir(d):
+        return
+    pending = os.path.join(d, "pending")
+    state = open(pending).read().strip() if os.path.exists(pending) else ""
+    got = read_signed(d, "patch")
+    try:
+        m = check_patch(got[0], local_version()[1]) if got else None
+    except RuntimeError as e:
+        log(f"boot: dropping file update: {e}")      # e.g. left over from an older build in this slot
+        m = None
+    remount_rw()
+    if m is None or state == "booted":
+        if m is not None:
+            print("EMBER file update didn't reach the dashboard last time: using the plain build", flush=True)
+            open(d + ".rolledback", "w").write(str(m.get("version", "")))
+        shutil.rmtree(d + ".failed", ignore_errors=True)
+        os.rename(d, d + ".failed")
+        os.sync()
+        return
+    if state == "new":
+        open(pending, "w").write("booted")
+        os.sync()
+    put_files(m, d)
+    print(f"EMBER file update {m['patch']} ({m.get('version', '')}) in place", flush=True)
+
 
 def cmd_mark_good():
     if not installed():
         return
+    pending = os.path.join(patch_dir(), "pending")
+    if os.path.exists(pending):          # the file update reached the dashboard: keep it
+        remount_rw()
+        os.remove(pending)
+        os.sync()
     env = grubenv()
     if env.get("pending") == "1" and env.get("slot") == current_slot():
         set_env(pending=0, tries=0)
 
 
 def cmd_ack():
+    if installed() and os.path.exists(patch_dir() + ".rolledback"):
+        remount_rw()
+        os.remove(patch_dir() + ".rolledback")
     if installed() and grubenv().get("rolledback") == "1":
         set_env(rolledback=0)
 
@@ -457,7 +764,7 @@ def cmd_ack():
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     {"status": cmd_status, "check": cmd_check, "apply": cmd_apply,
-     "mark-good": cmd_mark_good, "ack": cmd_ack}.get(cmd, cmd_status)()
+     "mark-good": cmd_mark_good, "ack": cmd_ack, "boot-patch": cmd_boot_patch}.get(cmd, cmd_status)()
 
 
 if __name__ == "__main__":
