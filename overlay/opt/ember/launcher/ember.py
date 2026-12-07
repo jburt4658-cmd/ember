@@ -745,17 +745,35 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
             bd["key"], bd["t"] = key, 0.0
 
     def draw_backdrop(self, s):
-        s.blit(self.bg, (0, 0))
+        """At most one whole-screen blend per frame (blending a full screen
+        costs several ms on a slow CPU); plain copies otherwise."""
         bd = getattr(self, "bd", None)
-        if not bd or bd["vis"] <= 0.01:
+        if not bd or bd["vis"] <= 0.01 or (bd["cur"] is None and (bd["prev"] is None or bd["t"] >= 1.0)):
+            s.blit(self.bg, (0, 0))
             return
-        vis = bd["vis"]
-        if bd["prev"] is not None and bd["t"] < 1.0:
-            bd["prev"].set_alpha(int(255 * vis * (1 - bd["t"]) if bd["cur"] is None else 255 * vis))
-            s.blit(bd["prev"], (0, 0))
-        if bd["cur"] is not None:
-            bd["cur"].set_alpha(int(255 * vis * bd["t"]))
-            s.blit(bd["cur"], (0, 0))
+        cur = bd["cur"]
+        if bd["vis"] < 0.99:
+            # Fading in/out with the tab: background, then the backdrop over it.
+            s.blit(self.bg, (0, 0))
+            top = cur if cur is not None else bd["prev"]
+            top.set_alpha(int(255 * bd["vis"]))
+            s.blit(top, (0, 0))
+            return
+        if bd["t"] >= 1.0 or bd["prev"] is None and cur is not None and bd["t"] >= 1.0:
+            cur.set_alpha(None)
+            s.blit(cur, (0, 0))
+            return
+        # Crossfade between two games' backdrops: copy the old, blend the new.
+        base = bd["prev"] if bd["prev"] is not None else self.bg
+        base.set_alpha(None)
+        s.blit(base, (0, 0))
+        if cur is not None:
+            cur.set_alpha(int(255 * bd["t"]))
+            s.blit(cur, (0, 0))
+        else:   # fading back to the plain background
+            self.bg.set_alpha(int(255 * bd["t"]))
+            s.blit(self.bg, (0, 0))
+            self.bg.set_alpha(None)
 
     def check_screen(self):
         """Follow the screen if its resolution changed (a screen plugged in/out)."""
@@ -1280,7 +1298,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin):
         self.update_backdrop()
         bd = self.bd
         if bd["t"] < 1.0:
-            bd["t"] = min(1.0, bd["t"] + 0.07)
+            bd["t"] = min(1.0, bd["t"] + 0.12)
             moving = True
         vis_target = 1.0 if (self.tab == 0 and not self.setup) else 0.0
         if abs(bd["vis"] - vis_target) > 0.01:
