@@ -131,7 +131,7 @@
 <script>
 "use strict";
 const REPO = "jburt4658-cmd/ember";
-const PART = 40 * 1024 * 1024;      // upload parts (GitHub blobs must stay under 100 MB)
+const PART = 8 * 1024 * 1024;       // upload parts (GitHub's blob API refuses much bigger ones)
 const CHUNK = 1024 * 1024;          // encryption chunk, same as emberlicence.py
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -229,7 +229,9 @@ async function pick(file) {
     for (const k of ["id", "title", "version", "runtime"]) if (!m[k]) throw new Error(`manifest.json is missing "${k}".`);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m.id)) throw new Error("The id can only use letters, numbers, . _ and -.");
     const ce = entries.find(e => e.name === prefix + "cover.png");
-    $("#pcover").src = ce ? URL.createObjectURL(new Blob([await zipRead(file, ce)], {type: "image/png"})) : "";
+    // No cover.png: an empty placeholder (a transparent pixel over the grey box).
+    $("#pcover").src = ce ? URL.createObjectURL(new Blob([await zipRead(file, ce)], {type: "image/png"}))
+                          : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     $("#ptitle").textContent = m.title;
     $("#pmeta").innerHTML = [["id", m.id], ["Version", m.version], ["Runtime", m.runtime], ["Start file", m.entry || "–"],
       ["Size", (file.size / 1048576).toFixed(1) + " MB"], ["Files", entries.length]]
@@ -272,7 +274,15 @@ async function submit() {
       const n = parts.length;
       set(Math.min(95, 2 + 93 * ((n + 1) * PART) / (file.size + 1)), `Uploading part ${n + 1} of ${Math.max(n + 1, Math.ceil(file.size / PART))}…`);
       const content = await blobToB64(new Blob(pieces));
-      const b = await gh(`/repos/${REPO}/git/blobs`, {method: "POST", body: {content, encoding: "base64"}});
+      let b = null;
+      for (let attempt = 0; ; attempt++) {
+        try { b = await gh(`/repos/${REPO}/git/blobs`, {method: "POST", body: {content, encoding: "base64"}}); break; }
+        catch (e) {
+          if (attempt >= 4 || e.status === 401 || e.status === 403 || e.status === 404) throw e;
+          set(Math.min(95, 2 + 93 * (n * PART) / (file.size + 1)), `Connection problem, retrying part ${n + 1}…`);
+          await new Promise(r => setTimeout(r, 2000 * 2 ** attempt));
+        }
+      }
       parts.push(b.sha); pieces = []; pieceBytes = 0;
     };
     for (let i = 0, off = 0; ; i++) {
