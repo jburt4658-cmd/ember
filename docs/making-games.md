@@ -245,6 +245,10 @@ again with a higher version to ship an update. The sources are in
 
 ## Publishing to the Store
 
+The easiest way is the **[Developer Console](developer-console.md)**: drop the
+game's zip on the web page; it's scanned for malware and checked, and you
+publish it once it passes. Or, for small games, straight in the repository:
+
 1. Put the folder in `store/games/` in this repository (with a `cover.png`).
 2. Commit and push to the default branch.
 3. The **Publish EMBER Store** workflow packages every game, signs the catalog

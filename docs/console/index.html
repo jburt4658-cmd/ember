@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMBER Developer Console</title>
+<style>
+  :root { --bg:#141314; --panel:#211e1e; --panel2:#2c2827; --line:#3a3533; --text:#f0ece8;
+          --dim:#a0988f; --faint:#6b6460; --ember:#ff7028; --hot:#ffaa3c; --good:#60d678; --bad:#e24a3a; --warn:#ffaa3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:linear-gradient(#141314,#1e1917) fixed; color:var(--text);
+         font:15px/1.5 Inter, "Segoe UI", system-ui, sans-serif; min-height:100vh; }
+  header { display:flex; align-items:center; gap:28px; padding:18px 32px; border-bottom:1px solid var(--line); }
+  .logo { font-weight:800; font-size:22px; letter-spacing:.5px; display:flex; align-items:center; gap:10px; }
+  .logo i { width:14px; height:22px; background:var(--ember); clip-path:polygon(50% 0,100% 45%,50% 100%,0 45%); display:inline-block; }
+  .logo small { font-weight:600; color:var(--dim); font-size:13px; letter-spacing:0; }
+  nav { display:flex; gap:6px; flex:1; }
+  nav button { background:none; border:0; color:var(--dim); font:inherit; font-weight:600; padding:8px 14px; border-radius:8px; cursor:pointer; }
+  nav button.on { color:var(--text); background:var(--panel2); box-shadow:inset 0 -2px var(--ember); }
+  .who { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:10px; }
+  main { max-width:1000px; margin:0 auto; padding:28px 32px 80px; }
+  h2 { margin:0 0 6px; font-size:20px; } h3 { margin:0; font-size:17px; }
+  p.lead { color:var(--dim); margin:0 0 20px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:14px; }
+  button.btn, a.btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:9px 16px;
+               font:inherit; font-weight:700; cursor:pointer; text-decoration:none; display:inline-block; }
+  button.btn:hover { border-color:var(--faint); }
+  button.primary { background:var(--ember); color:#19140f; border-color:var(--ember); }
+  button.danger { color:#ffb4a8; }
+  button:disabled { opacity:.45; cursor:default; }
+  input[type=text], input[type=password], input[type=number], textarea { background:#171515; color:var(--text); border:1px solid var(--line);
+               border-radius:10px; padding:10px 12px; font:inherit; width:100%; }
+  label { display:block; font-weight:700; font-size:13px; color:var(--dim); margin:12px 0 6px; }
+  .drop { border:2px dashed var(--line); border-radius:14px; padding:34px; text-align:center; color:var(--dim); cursor:pointer; transition:.15s; }
+  .drop.over { border-color:var(--ember); background:rgba(255,112,40,.06); color:var(--text); }
+  .drop b { color:var(--text); }
+  .row { display:flex; gap:16px; align-items:flex-start; }
+  .cover { width:240px; aspect-ratio:16/10; border-radius:10px; background:var(--panel2); object-fit:cover; flex:none; }
+  .meta { display:grid; grid-template-columns:110px 1fr; gap:4px 12px; font-size:14px; margin-top:8px; }
+  .meta span:nth-child(odd) { color:var(--faint); font-weight:600; }
+  .bar { height:8px; background:var(--panel2); border-radius:4px; overflow:hidden; margin-top:12px; }
+  .bar b { display:block; height:100%; width:0; background:var(--ember); transition:width .2s; }
+  .status { color:var(--dim); font-size:13px; margin-top:6px; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:800; letter-spacing:.4px; }
+  .b-pass { background:rgba(96,214,120,.15); color:var(--good); } .b-warn { background:rgba(255,170,60,.15); color:var(--warn); }
+  .b-fail { background:rgba(226,74,58,.18); color:#ff9a8c; } .b-run { background:var(--panel2); color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-size:14px; margin-top:12px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--faint); font-size:12px; text-transform:uppercase; letter-spacing:.5px; }
+  .r-pass { color:var(--good); font-weight:700; } .r-warn { color:var(--warn); font-weight:700; } .r-fail { color:#ff9a8c; font-weight:700; }
+  .sub-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .actions { display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+  .muted { color:var(--faint); font-size:13px; }
+  .err { color:#ff9a8c; font-weight:600; margin-top:10px; }
+  code { background:#171515; padding:1px 6px; border-radius:6px; }
+  ol li { margin:4px 0; }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%) translateY(20px); opacity:0; background:var(--panel2);
+           border:1px solid var(--line); padding:10px 18px; border-radius:12px; font-weight:600; transition:.2s; pointer-events:none; }
+  #toast.show { opacity:1; transform:translateX(-50%); }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><i></i>EMBER <small>Developer Console</small></div>
+  <nav id="tabs" hidden>
+    <button data-t="submit" class="on">Submit a game</button><button data-t="subs">Submissions</button><button data-t="games">Store games</button>
+  </nav>
+  <div class="who" id="who"></div>
+</header>
+<main>
+  <!-- Sign in -->
+  <section id="signin" hidden>
+    <h2>Sign in</h2>
+    <p class="lead">The console works with your GitHub account through a personal access token. It stays in this browser only.</p>
+    <div class="card">
+      <ol>
+        <li>Open <a class="hl" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" style="color:var(--hot)">GitHub › New fine-grained token</a>.</li>
+        <li>Repository access: <b>Only select repositories</b> › <code id="repo1"></code>.</li>
+        <li>Permissions › Repository: <b>Contents</b> Read and write, <b>Actions</b> Read and write.</li>
+        <li>Generate it, copy it and paste it here.</li>
+      </ol>
+      <label for="tok">Token</label>
+      <input type="password" id="tok" placeholder="github_pat_…" autocomplete="off">
+      <div class="actions"><button class="btn primary" id="signbtn">Sign in</button></div>
+      <div class="err" id="signerr"></div>
+    </div>
+  </section>
+
+  <!-- Submit -->
+  <section id="submit" hidden>
+    <h2>Submit a game</h2>
+    <p class="lead">Drop a zip of the game folder (with its <code>manifest.json</code>). It's encrypted in your browser before
+      upload, scanned for malware and checked, and you publish it to the Store once it passes.</p>
+    <div class="drop" id="drop"><b>Drop a game zip here</b> or click to choose<br><span class="muted">Linux x86-64 builds, up to 4 GB</span></div>
+    <input type="file" id="file" accept=".zip,.ember" hidden>
+    <div class="card" id="preview" hidden style="margin-top:16px">
+      <div class="row">
+        <img class="cover" id="pcover" alt="">
+        <div style="flex:1">
+          <h3 id="ptitle"></h3>
+          <div class="meta" id="pmeta"></div>
+          <label for="price">Price in £ (leave empty for a free game)</label>
+          <input type="text" id="price" placeholder="e.g. 4.99" style="max-width:180px">
+          <label for="note">Note for the team (optional)</label>
+          <input type="text" id="note" placeholder="What changed in this version">
+        </div>
+      </div>
+      <div class="actions"><button class="btn primary" id="sendbtn">Encrypt and submit</button><button class="btn" id="clearbtn">Cancel</button></div>
+      <div class="bar" id="sbar" hidden><b></b></div>
+      <div class="status" id="sstatus"></div>
+      <div class="err" id="serr"></div>
+    </div>
+  </section>
+
+  <!-- Submissions -->
+  <section id="subs" hidden>
+    <div class="sub-head"><div><h2>Submissions</h2><p class="lead">Checks take a few minutes. This page refreshes itself.</p></div>
+      <button class="btn" id="refbtn">Refresh</button></div>
+    <div id="sublist"><p class="muted">Loading…</p></div>
+  </section>
+
+  <!-- Games -->
+  <section id="games" hidden>
+    <div class="sub-head"><div><h2>Store games</h2><p class="lead" id="storestate">What the Store is built from.</p></div>
+      <button class="btn" id="republish">Republish the Store</button></div>
+    <div class="card"><table><thead><tr><th>Game</th><th>Version</th><th>Price</th><th>From</th></tr></thead><tbody id="gamelist"></tbody></table></div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const REPO = "jburt4658-cmd/ember";
+const PART = 40 * 1024 * 1024;      // upload parts (GitHub blobs must stay under 100 MB)
+const CHUNK = 1024 * 1024;          // encryption chunk, same as emberlicence.py
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let TOKEN = localStorage.getItem("ember_console_token") || "";
+let ME = null, DEFAULT_BRANCH = "main", current = null, subTimer = null;
+
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000); }
+
+async function gh(path, opts = {}) {
+  const r = await fetch("https://api.github.com" + path, {
+    method: opts.method || "GET",
+    headers: Object.assign({Authorization: "Bearer " + TOKEN, Accept: opts.raw ? "application/vnd.github.raw" : "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28"}, opts.body ? {"Content-Type": "application/json"} : {}),
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (r.status === 204) return null;
+  if (!r.ok) {
+    let msg = r.statusText; try { msg = (await r.json()).message || msg; } catch {}
+    const e = new Error(`GitHub: ${msg} (${r.status})`); e.status = r.status; throw e;
+  }
+  return opts.raw ? r.text() : r.json();
+}
+
+// ------------------------------------------------------------------ sign in ----
+async function signIn() {
+  $("#signerr").textContent = "";
+  try {
+    ME = await gh("/user");
+    const repo = await gh("/repos/" + REPO);
+    if (!repo.permissions?.push) throw new Error("This token can't write to " + REPO + ".");
+    DEFAULT_BRANCH = repo.default_branch;
+    $("#signin").hidden = true; $("#tabs").hidden = false;
+    $("#who").innerHTML = `${esc(ME.login)} <button class="btn" id="out">Sign out</button>`;
+    $("#out").onclick = () => { localStorage.removeItem("ember_console_token"); location.reload(); };
+    show("submit");
+  } catch (e) {
+    $("#signin").hidden = false; $("#tabs").hidden = true;
+    if (TOKEN) $("#signerr").textContent = e.message;
+  }
+}
+$("#repo1").textContent = REPO;
+$("#signbtn").onclick = () => { TOKEN = $("#tok").value.trim(); localStorage.setItem("ember_console_token", TOKEN); signIn(); };
+
+function show(tab) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
+  for (const s of ["submit", "subs", "games"]) $("#" + s).hidden = s !== tab;
+  clearInterval(subTimer);
+  if (tab === "subs") { loadSubs(); subTimer = setInterval(loadSubs, 15000); }
+  if (tab === "games") loadGames();
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+
+// ----------------------------------------------------------- reading the zip ----
+// Just enough of the zip format to find manifest.json and cover.png without
+// unpacking the whole game in the browser.
+async function zipEntries(file) {
+  const tailLen = Math.min(file.size, 66000);
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("This isn't a zip file.");
+  const count = tail.getUint16(eocd + 10, true), cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+  if (cdOff === 0xffffffff || count === 0xffff) throw new Error("Zips over 4 GB aren't supported yet.");
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const out = [], dec = new TextDecoder();
+  for (let p = 0, n = 0; n < count; n++) {
+    if (cd.getUint32(p, true) !== 0x02014b50) throw new Error("The zip is damaged.");
+    const method = cd.getUint16(p + 10, true), csize = cd.getUint32(p + 20, true);
+    const nlen = cd.getUint16(p + 28, true), xlen = cd.getUint16(p + 30, true), clen = cd.getUint16(p + 32, true);
+    const off = cd.getUint32(p + 42, true);
+    out.push({name: dec.decode(new Uint8Array(cd.buffer, p + 46, nlen)), method, csize, off});
+    p += 46 + nlen + xlen + clen;
+  }
+  return out;
+}
+async function zipRead(file, e) {
+  const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
+  const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+  const blob = file.slice(start, start + e.csize);
+  if (e.method === 0) return new Uint8Array(await blob.arrayBuffer());
+  if (e.method !== 8) throw new Error("Unsupported zip compression.");
+  const stream = blob.stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function pick(file) {
+  $("#serr").textContent = ""; $("#sstatus").textContent = ""; $("#sbar").hidden = true;
+  try {
+    const entries = await zipEntries(file);
+    let me = entries.find(e => e.name === "manifest.json");
+    if (!me) me = entries.find(e => /^[^/]+\/manifest\.json$/.test(e.name));
+    if (!me) throw new Error("No manifest.json in the zip (at the top, or in one folder).");
+    const prefix = me.name.slice(0, me.name.length - "manifest.json".length);
+    const m = JSON.parse(new TextDecoder().decode(await zipRead(file, me)));
+    for (const k of ["id", "title", "version", "runtime"]) if (!m[k]) throw new Error(`manifest.json is missing "${k}".`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m.id)) throw new Error("The id can only use letters, numbers, . _ and -.");
+    const ce = entries.find(e => e.name === prefix + "cover.png");
+    $("#pcover").src = ce ? URL.createObjectURL(new Blob([await zipRead(file, ce)], {type: "image/png"})) : "";
+    $("#ptitle").textContent = m.title;
+    $("#pmeta").innerHTML = [["id", m.id], ["Version", m.version], ["Runtime", m.runtime], ["Start file", m.entry || "–"],
+      ["Size", (file.size / 1048576).toFixed(1) + " MB"], ["Files", entries.length]]
+      .map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("");
+    $("#price").value = m.price || "";
+    current = {file, manifest: m};
+    $("#preview").hidden = false; $("#sendbtn").disabled = false;
+  } catch (e) { current = null; $("#preview").hidden = false; $("#serr").textContent = e.message; $("#sendbtn").disabled = true; }
+}
+const drop = $("#drop");
+drop.onclick = () => $("#file").click();
+$("#file").onchange = e => e.target.files[0] && pick(e.target.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && pick(e.dataTransfer.files[0]); };
+$("#clearbtn").onclick = () => { current = null; $("#preview").hidden = true; $("#file").value = ""; };
+
+// --------------------------------------------------- encrypt and submit ----
+const blobToB64 = b => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",", 2)[1]); r.onerror = bad; r.readAsDataURL(b); });
+
+async function submit() {
+  if (!current) return;
+  const {file, manifest: m} = current;
+  const price = $("#price").value.trim();
+  if (price && !(parseFloat(price) > 0)) { $("#serr").textContent = 'Price must be a number like 4.99, or empty.'; return; }
+  $("#sendbtn").disabled = true; $("#serr").textContent = ""; $("#sbar").hidden = false;
+  const bar = $("#sbar b"), status = $("#sstatus");
+  const set = (pct, msg) => { bar.style.width = pct + "%"; status.textContent = msg; };
+  try {
+    set(1, "Preparing…");
+    const pem = await gh(`/repos/${REPO}/contents/store/submission.pub?ref=${DEFAULT_BRANCH}`, {raw: true});
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), c => c.charCodeAt(0));
+    const rsa = await crypto.subtle.importKey("spki", der, {name: "RSA-OAEP", hash: "SHA-256"}, false, ["encrypt"]);
+    const key = await crypto.subtle.generateKey({name: "AES-GCM", length: 256}, true, ["encrypt"]);
+    const wrapped = new Uint8Array(await crypto.subtle.encrypt({name: "RSA-OAEP"}, rsa, await crypto.subtle.exportKey("raw", key)));
+    const base = crypto.getRandomValues(new Uint8Array(8));
+    const enc = new TextEncoder();
+    let pieces = [enc.encode("EMBERENC1\n"), base], pieceBytes = 18, parts = [];
+    const flush = async () => {
+      const n = parts.length;
+      set(Math.min(95, 2 + 93 * ((n + 1) * PART) / (file.size + 1)), `Uploading part ${n + 1} of ${Math.max(n + 1, Math.ceil(file.size / PART))}…`);
+      const content = await blobToB64(new Blob(pieces));
+      const b = await gh(`/repos/${REPO}/git/blobs`, {method: "POST", body: {content, encoding: "base64"}});
+      parts.push(b.sha); pieces = []; pieceBytes = 0;
+    };
+    for (let i = 0, off = 0; ; i++) {
+      const plain = new Uint8Array(await file.slice(off, off + CHUNK).arrayBuffer());
+      off += plain.length;
+      const last = off >= file.size;
+      const iv = new Uint8Array(12); iv.set(base); new DataView(iv.buffer).setUint32(8, i);
+      const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv, additionalData: enc.encode(last ? "last" : "more"), tagLength: 128}, key, plain));
+      const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, ct.length);
+      pieces.push(len, ct); pieceBytes += 4 + ct.length;
+      if (i % 8 === 0) set(Math.min(95, 2 + 93 * off / (file.size + 1)), `Encrypting and uploading… ${(off / 1048576).toFixed(0)} of ${(file.size / 1048576).toFixed(0)} MB`);
+      if (pieceBytes >= PART) await flush();
+      if (last) break;
+    }
+    if (pieceBytes) await flush();
+
+    set(97, "Creating the submission…");
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
+    const branch = `submission/${m.id}-${stamp}`;
+    const meta = {id: m.id, title: m.title, version: String(m.version), runtime: m.runtime, price, parts: parts.length,
+                  size: file.size, wrapped_key: btoa(String.fromCharCode(...wrapped)), note: $("#note").value.trim(),
+                  submitted_by: ME.login, submitted_at: new Date().toISOString()};
+    const head = await gh(`/repos/${REPO}/git/ref/heads/${DEFAULT_BRANCH}`);
+    const commit = await gh(`/repos/${REPO}/git/commits/${head.object.sha}`);
+    const tree = await gh(`/repos/${REPO}/git/trees`, {method: "POST", body: {base_tree: commit.tree.sha, tree: [
+      {path: "submission/submission.json", mode: "100644", type: "blob", content: JSON.stringify(meta, null, 1) + "\n"},
+      ...parts.map((sha, i) => ({path: `submission/parts/part-${String(i).padStart(3, "0")}.bin`, mode: "100644", type: "blob", sha}))]}});
+    const c = await gh(`/repos/${REPO}/git/commits`, {method: "POST", body: {message: `Submit ${m.title} ${m.version}`, tree: tree.sha, parents: [head.object.sha]}});
+    await gh(`/repos/${REPO}/git/refs`, {method: "POST", body: {ref: "refs/heads/" + branch, sha: c.sha}});
+    set(100, "Submitted. The checks are running: see Submissions.");
+    toast(`${m.title} submitted`);
+    current = null; $("#file").value = "";
+    setTimeout(() => { $("#preview").hidden = true; show("subs"); }, 1500);
+  } catch (e) {
+    $("#serr").textContent = e.message; $("#sendbtn").disabled = false;
+  }
+}
+$("#sendbtn").onclick = submit;
+
+// ------------------------------------------------------------ submissions ----
+async function loadSubs() {
+  const list = $("#sublist");
+  try {
+    const branches = (await gh(`/repos/${REPO}/branches?per_page=100`)).filter(b => b.name.startsWith("submission/"));
+    const pubRuns = (await gh(`/repos/${REPO}/actions/workflows/publish-submission.yml/runs?per_page=10`).catch(() => ({workflow_runs: []}))).workflow_runs;
+    if (!branches.length) { list.innerHTML = `<div class="card muted">No submissions waiting. Published games are under Store games.</div>`; return; }
+    const cards = await Promise.all(branches.map(async b => {
+      const ref = encodeURIComponent(b.name);
+      const meta = JSON.parse(await gh(`/repos/${REPO}/contents/submission/submission.json?ref=${ref}`, {raw: true}).catch(() => "{}"));
+      let report = null;
+      try { report = JSON.parse(await gh(`/repos/${REPO}/contents/submission/report.json?ref=${ref}`, {raw: true})); } catch {}
+      const run = (await gh(`/repos/${REPO}/actions/runs?branch=${ref}&per_page=1`).catch(() => ({workflow_runs: []}))).workflow_runs[0];
+      return {b, meta, report, run};
+    }));
+    list.innerHTML = cards.sort((x, y) => (y.meta.submitted_at || "").localeCompare(x.meta.submitted_at || "")).map(({b, meta, report, run}) => {
+      let badge = `<span class="badge b-run">CHECKING…</span>`, body = "", can = false;
+      if (report) {
+        const r = report.result;
+        badge = `<span class="badge b-${r}">${{pass: "PASSED", warn: "PASSED WITH WARNINGS", fail: "FAILED"}[r]}</span>`;
+        body = `<table><thead><tr><th>Check</th><th>Result</th><th>Details</th></tr></thead><tbody>` +
+          report.checks.map(c => `<tr><td>${esc(c.name)}</td><td class="r-${c.result}">${c.result}</td><td>${esc(c.detail)}</td></tr>`).join("") + `</tbody></table>`;
+        can = r !== "fail";
+      } else if (run && run.status === "completed" && run.conclusion !== "success") {
+        badge = `<span class="badge b-fail">COULDN'T CHECK</span>`;
+        body = `<p class="muted">The check didn't finish (${esc(run.conclusion)}). <a style="color:var(--hot)" href="${run.html_url}" target="_blank" rel="noopener">See what happened</a>, or discard it and submit again.</p>`;
+      }
+      const publishing = pubRuns.find(p => p.status !== "completed" && (p.display_title || "").includes(b.name));
+      const warnBox = report && report.result === "warn"
+        ? `<label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text)"><input type="checkbox" class="ack"> I've looked at the warnings</label>` : "";
+      return `<div class="card" data-branch="${esc(b.name)}" data-warn="${report && report.result === "warn" ? 1 : 0}">
+        <div class="sub-head"><div><h3>${esc(meta.title || b.name)} <span class="muted">v${esc(meta.version)}</span></h3>
+          <div class="muted">${meta.price ? "£" + esc(meta.price) : "Free"} · ${(meta.size / 1048576 || 0).toFixed(1)} MB · by ${esc(meta.submitted_by)} · ${new Date(meta.submitted_at).toLocaleString()}${meta.note ? " · " + esc(meta.note) : ""}</div></div>${badge}</div>
+        ${body}
+        <div class="actions">${can ? warnBox + `<button class="btn primary pub" ${publishing ? "disabled" : ""}>${publishing ? "Publishing…" : "Publish to the Store"}</button>` : ""}
+          <button class="btn danger del">Discard</button></div></div>`;
+    }).join("");
+    list.querySelectorAll(".card[data-branch]").forEach(card => {
+      const branch = card.dataset.branch;
+      const pub = card.querySelector(".pub"), ack = card.querySelector(".ack");
+      if (pub && ack) { pub.disabled = true; ack.onchange = () => pub.disabled = !ack.checked; }
+      if (pub) pub.onclick = async () => {
+        pub.disabled = true; pub.textContent = "Publishing…";
+        try {
+          await gh(`/repos/${REPO}/actions/workflows/publish-submission.yml/dispatches`, {method: "POST", body: {ref: DEFAULT_BRANCH, inputs: {branch}}});
+          toast("Publishing: it'll be in the Store in a few minutes");
+        } catch (e) { toast(e.message); pub.disabled = false; pub.textContent = "Publish to the Store"; }
+      };
+      card.querySelector(".del").onclick = async () => {
+        if (!confirm("Discard this submission?")) return;
+        try { await gh(`/repos/${REPO}/git/refs/heads/${branch}`, {method: "DELETE"}); card.remove(); toast("Discarded"); }
+        catch (e) { toast(e.message); }
+      };
+    });
+  } catch (e) { list.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+$("#refbtn").onclick = loadSubs;
+
+// ------------------------------------------------------------ store games ----
+async function listDir(path) {
+  try { return await gh(`/repos/${REPO}/contents/${path}?ref=${DEFAULT_BRANCH}`); } catch (e) { if (e.status === 404) return []; throw e; }
+}
+async function loadGames() {
+  const tbody = $("#gamelist");
+  tbody.innerHTML = `<tr><td colspan="4" class="muted">Loading…</td></tr>`;
+  try {
+    const rows = [];
+    for (const d of (await listDir("store/games")).filter(x => x.type === "dir")) {
+      const m = JSON.parse(await gh(`/repos/${REPO}/contents/${d.path}/manifest.json?ref=${DEFAULT_BRANCH}`, {raw: true}).catch(() => "{}"));
+      rows.push([m.title || d.name, m.version, m.price, "Repo folder"]);
+    }
+    for (const f of (await listDir("store/sources")).filter(x => x.name.endsWith(".json"))) {
+      const m = JSON.parse(await gh(`/repos/${REPO}/contents/${f.path}?ref=${DEFAULT_BRANCH}`, {raw: true}));
+      rows.push([m.title || m.id, m.version, m.price, "Developer Console · " + (m.published || "")]);
+    }
+    for (const f of (await listDir("store/apps")).filter(x => x.name.endsWith(".json"))) {
+      const m = JSON.parse(await gh(`/repos/${REPO}/contents/${f.path}?ref=${DEFAULT_BRANCH}`, {raw: true}));
+      rows.push([m.title || m.id, m.version, "", "App"]);
+    }
+    tbody.innerHTML = rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${r[2] ? "£" + esc(r[2]) : "Free"}</td><td class="muted">${esc(r[3])}</td></tr>`).join("");
+    const runs = (await gh(`/repos/${REPO}/actions/workflows/store.yml/runs?per_page=1`)).workflow_runs;
+    if (runs[0]) $("#storestate").textContent = `Last Store publish: ${new Date(runs[0].created_at).toLocaleString()} · ${runs[0].status === "completed" ? runs[0].conclusion : "running…"}`;
+  } catch (e) { tbody.innerHTML = `<tr><td colspan="4" class="err">${esc(e.message)}</td></tr>`; }
+}
+$("#republish").onclick = async () => {
+  try { await gh(`/repos/${REPO}/actions/workflows/store.yml/dispatches`, {method: "POST", body: {ref: DEFAULT_BRANCH}}); toast("Republishing the Store"); setTimeout(loadGames, 4000); }
+  catch (e) { toast(e.message); }
+};
+
+signIn();
+</script>
+</body>
+</html>

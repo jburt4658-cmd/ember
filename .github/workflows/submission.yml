@@ -1,0 +1,72 @@
+name: Check submitted game
+
+# The Developer Console (docs/console) uploads a game, encrypted, to a
+# submission/<id>-<time> branch. This decrypts it (SUBMISSION_KEY secret), runs
+# the antivirus and EMBER's safety checks (tools/check-game.py), and writes the
+# report back to the branch as submission/report.json for the console to show.
+# Publishing is a separate step (publish-submission.yml), started from the
+# console once the report has no failures.
+
+on:
+  push:
+    branches:
+      - "submission/**"
+    paths:
+      - "submission/submission.json"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decrypt the submission
+        env:
+          KEY: ${{ secrets.SUBMISSION_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the SUBMISSION_KEY repository secret first"; exit 1; fi
+          python3 -c "import cryptography" 2>/dev/null || pip install --break-system-packages cryptography
+          mkdir -p /tmp/sub && umask 077
+          printf '%s\n' "$KEY" > /tmp/sub/key.pem
+          python3 tools/submission.py decrypt submission /tmp/sub/key.pem /tmp/sub/game.zip
+          rm -f /tmp/sub/key.pem
+          ls -la /tmp/sub/game.zip
+
+      - name: Antivirus (ClamAV)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clamav clamav-freshclam >/dev/null
+          sudo systemctl stop clamav-freshclam 2>/dev/null || true
+          for i in 1 2 3; do sudo freshclam --quiet && break; echo "freshclam failed, retrying"; sleep 20; done
+          clamscan --version
+          clamscan --scan-archive=yes --max-filesize=4000M --max-scansize=4000M --max-files=50000 \
+                   --max-recursion=20 --alert-exceeds-max=no /tmp/sub/game.zip > /tmp/sub/clamav.log 2>&1 || true
+          cat /tmp/sub/clamav.log
+
+      - name: EMBER safety checks
+        run: |
+          python3 tools/check-game.py /tmp/sub/game.zip /tmp/sub/report.json --clamav /tmp/sub/clamav.log
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("/tmp/sub/report.json"))
+          print(f"## {r['game'].get('title', '?')} {r['game'].get('version', '')}: **{r['result'].upper()}**\n")
+          print("| Check | Result | Details |\n|---|---|---|")
+          for c in r["checks"]:
+              print(f"| {c['name']} | {c['result']} | {c['detail'].replace('|', '/')} |")
+          EOF
+
+      - name: Save the report on the submission branch
+        run: |
+          cp /tmp/sub/report.json submission/report.json
+          git config user.name "EMBER checks"
+          git config user.email "actions@users.noreply.github.com"
+          git add submission/report.json
+          git commit -m "Report: $(python3 -c "import json;print(json.load(open('submission/report.json'))['result'])")"
+          git push origin HEAD:"$GITHUB_REF_NAME"

@@ -1,0 +1,96 @@
+name: Publish submitted game
+run-name: Publish ${{ inputs.branch }}
+
+# Started from the Developer Console's "Publish" button. Checks the submission's
+# report has no failures, stores the (still encrypted) game in the
+# "store-sources" release, records it in store/sources/<id>.json, removes the
+# submission branch and republishes the Store.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Submission branch (submission/...)"
+        required: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: store-sources
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the submission
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$BRANCH" in submission/*) ;; *) echo "::error::not a submission branch"; exit 1 ;; esac
+          git fetch --depth=1 origin "refs/heads/$BRANCH:refs/remotes/origin/sub"
+          mkdir -p /tmp/sub
+          git --work-tree=/tmp/sub checkout origin/sub -- submission
+          ls -la /tmp/sub/submission /tmp/sub/submission/parts
+
+      - name: Check the report
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          meta = json.load(open("/tmp/sub/submission/submission.json"))
+          try:
+              rep = json.load(open("/tmp/sub/submission/report.json"))
+          except FileNotFoundError:
+              sys.exit("::error::the checks haven't finished yet")
+          if rep["result"] == "fail":
+              sys.exit("::error::the checks failed: it can't be published")
+          g = rep.get("game", {})
+          if g.get("id") != meta["id"] or str(g.get("version")) != str(meta["version"]):
+              sys.exit("::error::the report doesn't match the submission")
+          print(f"OK: {meta['id']} {meta['version']} ({rep['result']})")
+          EOF
+
+      - name: Store the game and list it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || pip install --break-system-packages cryptography
+          python3 tools/submission.py join /tmp/sub/submission /tmp/sub/game.enc
+          eval "$(python3 - <<'EOF'
+          import json, hashlib
+          m = json.load(open("/tmp/sub/submission/submission.json"))
+          h = hashlib.sha256(open("/tmp/sub/game.enc", "rb").read()).hexdigest()
+          print(f"ID={m['id']} VERSION={m['version']} SHA={h}")
+          EOF
+          )"
+          ASSET="$ID-$VERSION-${SHA:0:10}.enc"
+          mv /tmp/sub/game.enc "/tmp/sub/$ASSET"
+          if ! gh release view store-sources >/dev/null 2>&1; then
+            gh release create store-sources --prerelease --latest=false --title "EMBER Store sources" \
+              --notes "Encrypted game uploads from the Developer Console. The Store is built from these; nothing here is useful to download."
+          fi
+          gh release upload store-sources "/tmp/sub/$ASSET" --clobber
+          mkdir -p store/sources
+          python3 - "$ASSET" "$SHA" <<'EOF'
+          import json, os, sys, time
+          asset, sha = sys.argv[1:]
+          m = json.load(open("/tmp/sub/submission/submission.json"))
+          desc = {"id": m["id"], "version": m["version"], "title": m.get("title", ""), "asset": asset,
+                  "size": os.path.getsize("/tmp/sub/" + asset), "sha256": sha, "wrapped_key": m["wrapped_key"],
+                  "price": m.get("price") or "", "submitted_by": m.get("submitted_by", ""),
+                  "published": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}
+          json.dump(desc, open(f"store/sources/{m['id']}.json", "w"), indent=1)
+          EOF
+          git config user.name "EMBER publisher"
+          git config user.email "actions@users.noreply.github.com"
+          git add store/sources
+          git commit -m "Publish $ID $VERSION (from the Developer Console)"
+          git push origin HEAD
+          git push origin --delete "$BRANCH"
+          gh workflow run store.yml --ref "$GITHUB_REF_NAME"
+          echo "Published $ID $VERSION: the Store updates in a few minutes." >> "$GITHUB_STEP_SUMMARY"

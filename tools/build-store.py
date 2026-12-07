@@ -68,6 +68,87 @@ def sha256(path):
     return h.hexdigest()
 
 
+def package_game(d, m, out, store_key, where):
+    """Package one game folder (encrypting it if it's paid); returns its catalog entry."""
+    gid = m["id"]
+    if m.get("runtime") not in RUNTIMES or not safe(gid) or not safe(str(m.get("version", ""))):
+        raise SystemExit(f"{where}: bad manifest")
+    if m["runtime"] in ("python", "exec") and not os.path.isfile(os.path.join(d, m.get("entry", ""))):
+        raise SystemExit(f"{where}: entry file {m.get('entry')!r} not found")
+    pkg = f"{gid}-{m['version']}.ember"
+    package(d, os.path.join(out, pkg))
+    entry = {k: m.get(k, "") for k in ("id", "title", "version", "author", "genre", "players", "description", "runtime")}
+    if m.get("price"):
+        import emberlicence as el
+        try:
+            price = f"{float(m['price']):.2f}"
+        except ValueError:
+            raise SystemExit(f"{where}: price must be a number like \"4.99\"")
+        game_key = os.urandom(32)
+        plain = os.path.join(out, pkg + ".plain")
+        os.rename(os.path.join(out, pkg), plain)
+        el.encrypt_file(game_key, plain, os.path.join(out, pkg))
+        os.remove(plain)
+        entry.update(paid=True, price=price, key=el.wrap_key(store_key, game_key, gid))
+    entry.update(package=pkg, size=os.path.getsize(os.path.join(out, pkg)), sha256=sha256(os.path.join(out, pkg)))
+    cover = os.path.join(d, "cover.png")
+    if os.path.isfile(cover):
+        entry["cover"] = f"{gid}-{m['version']}.png"
+        shutil.copy(cover, os.path.join(out, entry["cover"]))
+    entry["kind"] = m.get("kind", "game")
+    return entry
+
+
+def build_source(desc_path, out, store_key):
+    """Download, decrypt and package one Developer Console game."""
+    import tempfile
+    import urllib.request
+    desc = json.load(open(desc_path))
+    key = os.environ.get("SUBMISSION_KEY_FILE", "keys/submission.key")
+    if not os.path.isfile(key):
+        raise SystemExit(f"{desc_path}: needs the submission key ({key}) to build Developer Console games")
+    repo = os.environ.get("GITHUB_REPOSITORY", "jburt4658-cmd/ember")
+    url = f"https://github.com/{repo}/releases/download/store-sources/{desc['asset']}"
+    with tempfile.TemporaryDirectory() as tmp:
+        enc = os.path.join(tmp, "game.enc")
+        req = urllib.request.Request(url, headers={"User-Agent": "EMBER-store-build"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(enc, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if sha256(enc) != desc["sha256"]:
+            raise SystemExit(f"{desc_path}: downloaded source doesn't match its SHA-256")
+        plain = os.path.join(tmp, "game.zip")
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "submission.py"),
+                        "open-source", desc_path, enc, key, plain], check=True)
+        os.remove(enc)
+        folder = os.path.join(tmp, "src")
+        with zipfile.ZipFile(plain) as z:
+            names = z.namelist()
+            prefix = ""
+            if "manifest.json" not in names:
+                tops = {n.split("/", 1)[0] for n in names}
+                prefix = next(iter(tops)) + "/" if len(tops) == 1 else ""
+            for info in z.infolist():
+                if info.is_dir() or not info.filename.startswith(prefix):
+                    continue
+                rel = info.filename[len(prefix):]
+                target = os.path.realpath(os.path.join(folder, rel))
+                if not target.startswith(os.path.realpath(folder) + os.sep):
+                    raise SystemExit(f"{desc_path}: unsafe path in the game")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with z.open(info) as fi, open(target, "wb") as fo:
+                    shutil.copyfileobj(fi, fo)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode:
+                    os.chmod(target, mode & 0o755)
+        os.remove(plain)
+        m = json.load(open(os.path.join(folder, "manifest.json")))
+        if m.get("id") != desc["id"]:
+            raise SystemExit(f"{desc_path}: the game's id doesn't match")
+        if desc.get("price"):
+            m["price"] = desc["price"]
+        return package_game(folder, m, out, store_key, desc_path)
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "store/games"
     out = sys.argv[2] if len(sys.argv) > 2 else "out/store"
@@ -88,30 +169,21 @@ def main():
             raise SystemExit(f"{mf}: bad manifest (missing {missing}, id must equal folder name, runtime one of {RUNTIMES})")
         if m["runtime"] in ("python", "exec") and not os.path.isfile(os.path.join(d, m.get("entry", ""))):
             raise SystemExit(f"{mf}: entry file {m.get('entry')!r} not found")
-        pkg = f"{gid}-{m['version']}.ember"
-        package(d, os.path.join(out, pkg))
-        entry = {k: m.get(k, "") for k in ("id", "title", "version", "author", "genre", "players", "description", "runtime")}
-        if m.get("price"):
-            import emberlicence as el
-            try:
-                price = f"{float(m['price']):.2f}"
-            except ValueError:
-                raise SystemExit(f"{mf}: price must be a number like \"4.99\"")
-            game_key = os.urandom(32)
-            plain = os.path.join(out, pkg + ".plain")
-            os.rename(os.path.join(out, pkg), plain)
-            el.encrypt_file(game_key, plain, os.path.join(out, pkg))
-            os.remove(plain)
-            entry.update(paid=True, price=price, key=el.wrap_key(store_key, game_key, gid))
-            any_paid = True
-        entry.update(package=pkg, size=os.path.getsize(os.path.join(out, pkg)), sha256=sha256(os.path.join(out, pkg)))
-        cover = os.path.join(d, "cover.png")
-        if os.path.isfile(cover):
-            entry["cover"] = f"{gid}-{m['version']}.png"
-            shutil.copy(cover, os.path.join(out, entry["cover"]))
-        entry["kind"] = m.get("kind", "game")
+        entry = package_game(d, m, out, store_key, mf)
+        any_paid = any_paid or bool(entry.get("paid"))
         games.append(entry)
         print(f"  {gid} {m['version']}: {entry['size'] // 1024} KB")
+    # Games published from the Developer Console: encrypted uploads in the
+    # "store-sources" release, listed in store/sources/<id>.json.
+    sources_dir = os.path.join(os.path.dirname(src.rstrip("/")), "sources")
+    for fn in sorted(os.listdir(sources_dir)) if os.path.isdir(sources_dir) else []:
+        if not fn.endswith(".json"):
+            continue
+        entry = build_source(os.path.join(sources_dir, fn), out, store_key)
+        print(f"  {entry['id']} {entry['version']}: {entry['size'] // 1024} KB (Developer Console)")
+        if entry.get("paid"):
+            any_paid = True
+        games = [g for g in games if g["id"] != entry["id"]] + [entry]
     apps_dir = os.path.join(os.path.dirname(src.rstrip("/")), "apps")
     for fn in sorted(os.listdir(apps_dir)) if os.path.isdir(apps_dir) else []:
         if not fn.endswith(".json"):

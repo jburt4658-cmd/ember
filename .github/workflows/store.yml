@@ -43,10 +43,17 @@ jobs:
             || { echo "::error::UPDATE_SIGNING_KEY doesn't match overlay/etc/ember/update.pub"; exit 1; }
 
       - name: Package games and sign the catalog
+        env:
+          SUBMISSION_KEY: ${{ secrets.SUBMISSION_KEY }}
         run: |
+          # Games from the Developer Console are stored encrypted: they need the submission key.
+          if ls store/sources/*.json >/dev/null 2>&1; then
+            if [ -z "$SUBMISSION_KEY" ]; then echo "::error::Add the SUBMISSION_KEY repository secret first"; exit 1; fi
+            (umask 077; printf '%s\n' "$SUBMISSION_KEY" > keys/submission.key)
+          fi
           python3 -c "import cryptography" 2>/dev/null || pip install --break-system-packages cryptography
           python3 tools/build-store.py store/games out/store keys/update.key
-          rm -f keys/update.key
+          rm -f keys/update.key keys/submission.key
 
       - name: Upload to the store release
         env:
