@@ -957,6 +957,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             else ("ra", "Retro", "Get it in the Store"),
             ("help", "Adding games", "Store, USB drives, BIOS files"),
             ("controllers", "Controllers", "Pair a Bluetooth controller"),
+            ("motion", "Motion controllers", "EMBER Motion"),
             ("info", "System info", "Drives and version"),
             ("devmode", "Developer mode", "Device Portal for your PC"),
             ("timezone", "Time zone", self.zone_label(self.current_zone())),
@@ -1054,6 +1055,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
                 self.open_devmode()
             elif key == "timezone":
                 self.open_timezone()
+            elif key == "motion":
+                self.open_motion()
             elif key == "update":
                 self.open_update()
             elif key in ("reboot", "poweroff"):
@@ -1770,6 +1773,12 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         elif key == "reboot":
             pygame.draw.arc(s, col, (x, y, 38, 38), 1.0, 6.0, 4)
             pygame.draw.polygon(s, col, [(x + 26, y - 2), (x + 36, y + 6), (x + 24, y + 11)])
+        elif key == "motion":
+            # A controller with motion waves.
+            pygame.draw.rect(s, col, (x + 8, y + 6, 22, 30), border_radius=6)
+            pygame.draw.rect(s, (30, 26, 26), (x + 12, y + 10, 14, 10), border_radius=2)
+            pygame.draw.arc(s, col, (x - 6, y + 4, 14, 26), 1.9, 4.4, 3)
+            pygame.draw.arc(s, col, (x + 30, y + 4, 14, 26), -1.25, 1.25, 3)
         elif key == "timezone":
             pygame.draw.circle(s, col, (x + 19, y + 19), 19, 4)
             pygame.draw.line(s, col, (x + 19, y + 19), (x + 19, y + 7), 4)

@@ -1,0 +1,11 @@
+{
+  "id": "ember-roll",
+  "title": "Ember Roll",
+  "version": "1.0",
+  "author": "EMBER",
+  "genre": "Motion",
+  "players": "1",
+  "description": "Tilt your EMBER Motion Controller to roll an ember around the arena and catch sparks before time runs out. The arena shows on the controller's LED panel too. Works with the stick as well.",
+  "runtime": "python",
+  "entry": "main.py"
+}

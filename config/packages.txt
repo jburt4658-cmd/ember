@@ -38,6 +38,9 @@ libfuse2t64
 fuse3
 # Paid games: licences and unlocking (ember-licence)
 python3-cryptography
+# EMBER Motion Controllers (Bluetooth Low Energy, and USB for development)
+python3-bleak
+python3-serial
 libegl1
 libgl1
 # (Emulation is the separate "Retro" app in the Store: see store/app-src/retro)

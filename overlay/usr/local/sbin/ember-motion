@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""EMBER Motion Controllers: connects them and shares their motion with games.
+
+    ember-motion serve          the background service (ember-motion.service, as root)
+    ember-motion scan [SECS]    JSON: motion controllers nearby (Bluetooth)
+    ember-motion pair ADDRESS   remember a controller: it connects whenever it's on
+    ember-motion forget ADDRESS
+    ember-motion status         JSON: paired and connected controllers
+
+Bluetooth controllers connect only once paired (Settings > Motion controllers),
+so a console never takes over someone else's. A controller plugged in by USB
+(Adafruit Matrix Portal, for development) connects straight away.
+
+Games talk to the service over a local connection, 127.0.0.1:47800, one JSON
+object per line (the EMBER SDK wraps this as game.motion):
+  from the service:  {"t": "hello", "controllers": [...]}
+                     {"t": "connected", "c": 1, "name": ..., "w": 32, "h": 32, "gyro": false}
+                     {"t": "disconnected", "c": 1}
+                     {"t": "m", "c": 1, "a": [x, y, z], "g": [x, y, z]}   acceleration in g,
+                                                    rotation in degrees/second (0 without a gyroscope)
+                     {"t": "gesture", "c": 1, "g": "shake"}
+  to the service:    {"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}    LED commands as hex
+                                                    (see hardware/motion-controller/PROTOCOL.md)
+"""
+import asyncio
+import glob
+import json
+import os
+import struct
+import sys
+import threading
+import time
+
+SERVICE = "4e9a0001-7f21-4c5b-9e1d-6d2a8e1b0000"
+MOTION = "4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000"
+GESTURE = "4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000"
+LEDS = "4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000"
+INFO = "4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000"
+GESTURES = {1: "tap", 2: "double_tap", 3: "shake", 4: "flick_left", 5: "flick_right", 6: "flick_up", 7: "flick_down"}
+PORT = 47800
+STATE = ("/run/live/medium/state/motion" if os.path.isdir("/run/live/medium/state") else "/var/lib/ember-motion")
+KNOWN = os.path.join(STATE, "known.json")
+STATUS = "/run/ember-motion/status.json"
+ADAFRUIT_USB = "239a"
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def load_known():
+    try:
+        return json.load(open(KNOWN))
+    except (OSError, ValueError):
+        return []
+
+
+def save_known(known):
+    os.system("mount -o remount,rw /run/live/medium 2>/dev/null")
+    os.makedirs(STATE, exist_ok=True)
+    with open(KNOWN + ".tmp", "w") as f:
+        json.dump(known, f)
+    os.replace(KNOWN + ".tmp", KNOWN)
+
+
+# ------------------------------------------------------------------ service --
+class Hub:
+    """Connected controllers and connected games."""
+
+    def __init__(self):
+        self.ctrls = {}        # slot -> controller
+        self.clients = set()
+
+    def slot(self):
+        n = 1
+        while n in self.ctrls:
+            n += 1
+        return n
+
+    def send(self, msg):
+        line = (json.dumps(msg, separators=(",", ":")) + "\n").encode()
+        for w in list(self.clients):
+            try:
+                w.write(line)
+            except Exception:
+                self.clients.discard(w)
+
+    def status(self):
+        os.makedirs(os.path.dirname(STATUS), exist_ok=True)
+        data = {"connected": [c.describe() for c in self.ctrls.values()], "paired": load_known()}
+        with open(STATUS + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.chmod(STATUS + ".tmp", 0o644)
+        os.replace(STATUS + ".tmp", STATUS)
+
+    def add(self, ctrl):
+        ctrl.slot = self.slot()
+        self.ctrls[ctrl.slot] = ctrl
+        self.send(dict(ctrl.describe(), t="connected"))
+        self.status()
+        print(f"connected #{ctrl.slot}: {ctrl.name} ({ctrl.address})", flush=True)
+
+    def remove(self, ctrl):
+        if self.ctrls.get(ctrl.slot) is ctrl:
+            del self.ctrls[ctrl.slot]
+            self.send({"t": "disconnected", "c": ctrl.slot})
+            self.status()
+            print(f"disconnected #{ctrl.slot}: {ctrl.name}", flush=True)
+
+    def motion(self, ctrl, a, g):
+        self.send({"t": "m", "c": ctrl.slot, "a": a, "g": g})
+
+    def gesture(self, ctrl, code):
+        self.send({"t": "gesture", "c": ctrl.slot, "g": GESTURES.get(code, str(code))})
+
+
+class Controller:
+    def __init__(self, address, info, link):
+        self.address, self.info, self.link = address, info, link
+        self.name = info.get("name", "EMBER Motion")
+        self.slot = 0
+
+    def describe(self):
+        return {"c": self.slot, "name": self.name, "address": self.address, "link": self.link,
+                "w": self.info.get("w", 32), "h": self.info.get("h", 32), "gyro": bool(self.info.get("gyro"))}
+
+
+class BleController(Controller):
+    def __init__(self, address, info, client):
+        super().__init__(address, info, "bluetooth")
+        self.client = client
+        self.queue = asyncio.Queue(maxsize=64)
+
+    async def writer(self):
+        while True:
+            cmd = await self.queue.get()
+            try:
+                await self.client.write_gatt_char(LEDS, cmd, response=False)
+            except Exception:
+                return
+
+    def leds(self, cmds):
+        for c in cmds:
+            if self.queue.full():           # fall behind: drop the oldest frame's commands
+                try:
+                    self.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            self.queue.put_nowait(c)
+
+
+class UsbController(Controller):
+    def __init__(self, path, ser):
+        super().__init__("usb:" + os.path.basename(path), {"name": "EMBER Motion (USB)", "w": 32, "h": 32}, "usb")
+        self.ser = ser
+        self.lock = threading.Lock()
+
+    def leds(self, cmds):
+        data = b"".join(b"L " + c.hex().encode() + b"\n" for c in cmds)
+        with self.lock:
+            try:
+                self.ser.write(data)
+            except Exception:
+                pass
+
+
+async def ble_loop(hub):
+    from bleak import BleakClient, BleakScanner
+    busy = set()
+
+    async def connect(addr):
+        busy.add(addr)
+        client = None
+        try:
+            dev = await BleakScanner.find_device_by_address(addr, timeout=6)
+            if not dev:
+                return
+            gone = asyncio.Event()
+            client = BleakClient(dev, disconnected_callback=lambda _c: gone.set())
+            await client.connect(timeout=12)
+            try:
+                info = json.loads(bytes(await client.read_gatt_char(INFO)).decode())
+            except Exception:
+                info = {}
+            ctrl = BleController(addr, info, client)
+
+            def on_motion(_h, data):
+                if len(data) >= 14:
+                    _seq, ax, ay, az, gx, gy, gz = struct.unpack("<H6h", bytes(data[:14]))
+                    hub.motion(ctrl, [ax / 1000, ay / 1000, az / 1000], [gx / 10, gy / 10, gz / 10])
+
+            await client.start_notify(MOTION, on_motion)
+            await client.start_notify(GESTURE, lambda _h, d: hub.gesture(ctrl, d[0]))
+            hub.add(ctrl)
+            writer = asyncio.create_task(ctrl.writer())
+            await gone.wait()
+            writer.cancel()
+            hub.remove(ctrl)
+        except Exception as e:
+            print(f"{addr}: {e}", flush=True)
+        finally:
+            busy.discard(addr)
+            if client:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+
+    while True:
+        connected = {c.address for c in hub.ctrls.values()}
+        for k in load_known():
+            a = k.get("address", "")
+            if a and a not in connected and a not in busy:
+                asyncio.create_task(connect(a))
+        await asyncio.sleep(4)
+
+
+def usb_ports():
+    """Serial ports of Adafruit boards (the Matrix Portal prototype)."""
+    ports = []
+    for tty in glob.glob("/sys/class/tty/ttyACM*"):
+        dev = os.path.realpath(os.path.join(tty, "device"))
+        for _ in range(4):
+            vid = os.path.join(dev, "idVendor")
+            if os.path.exists(vid):
+                if open(vid).read().strip().lower() == ADAFRUIT_USB:
+                    ports.append("/dev/" + os.path.basename(tty))
+                break
+            dev = os.path.dirname(dev)
+    return ports
+
+
+def usb_reader(hub, loop, path):
+    import serial
+    try:
+        ser = serial.Serial(path, 115200, timeout=0.5)
+    except Exception as e:
+        print(f"{path}: {e}", flush=True)
+        return
+    ctrl = UsbController(path, ser)
+    ser.write(b"S1\n")
+    loop.call_soon_threadsafe(hub.add, ctrl)
+    buf = b""
+    try:
+        while True:
+            buf += ser.read(4096)
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                p = line.decode(errors="replace").split()
+                if len(p) == 4 and p[0] == "M":
+                    a = [int(v) / 1000 for v in p[1:]]
+                    loop.call_soon_threadsafe(hub.motion, ctrl, a, [0, 0, 0])
+                elif len(p) == 2 and p[0] == "G" and p[1].isdigit():
+                    loop.call_soon_threadsafe(hub.gesture, ctrl, int(p[1]))
+    except Exception:
+        pass
+    finally:
+        loop.call_soon_threadsafe(hub.remove, ctrl)
+        try:
+            ser.close()
+        except Exception:
+            pass
+
+
+async def usb_loop(hub):
+    loop = asyncio.get_running_loop()
+    active = {}
+    while True:
+        for path in usb_ports():
+            if path not in active or not active[path].is_alive():
+                t = threading.Thread(target=usb_reader, args=(hub, loop, path), daemon=True)
+                active[path] = t
+                t.start()
+        await asyncio.sleep(2)
+
+
+async def serve():
+    hub = Hub()
+    hub.status()
+
+    async def on_client(reader, writer):
+        hub.clients.add(writer)
+        writer.write((json.dumps({"t": "hello", "controllers": [c.describe() for c in hub.ctrls.values()]}) + "\n").encode())
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                ctrl = hub.ctrls.get(msg.get("c"))
+                if msg.get("t") == "leds" and ctrl:
+                    cmds = []
+                    for h in msg.get("cmds", [])[:64]:
+                        try:
+                            cmds.append(bytes.fromhex(h)[:244])
+                        except (ValueError, TypeError):
+                            pass
+                    ctrl.leds(cmds)
+        except Exception:
+            pass
+        finally:
+            hub.clients.discard(writer)
+            writer.close()
+
+    server = await asyncio.start_server(on_client, "127.0.0.1", PORT)
+    print(f"EMBER Motion service on 127.0.0.1:{PORT}", flush=True)
+    tasks = [asyncio.create_task(usb_loop(hub))]
+    try:
+        import bleak  # noqa: F401
+        tasks.append(asyncio.create_task(ble_loop(hub)))
+    except ImportError:
+        print("bleak isn't installed: Bluetooth controllers disabled", flush=True)
+    async with server:
+        await asyncio.gather(server.serve_forever(), *tasks)
+
+
+# --------------------------------------------------------------- commands ----
+async def scan(secs):
+    from bleak import BleakScanner
+    found = await BleakScanner.discover(timeout=secs, return_adv=True)
+    known = {k["address"] for k in load_known()}
+    res = []
+    for addr, (dev, adv) in found.items():
+        name = adv.local_name or dev.name or ""
+        if SERVICE in [u.lower() for u in (adv.service_uuids or [])] or name.startswith("EMBER Motion"):
+            res.append({"address": addr, "name": name or "EMBER Motion", "rssi": adv.rssi, "paired": addr in known})
+    out(sorted(res, key=lambda r: -(r["rssi"] or -999)))
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    if cmd == "serve":
+        asyncio.run(serve())
+    elif cmd == "scan":
+        try:
+            asyncio.run(scan(float(a[1]) if len(a) > 1 else 6))
+        except Exception as e:
+            print(f"ERROR {e}")
+            sys.exit(1)
+    elif cmd == "pair" and len(a) >= 2:
+        addr = a[1].upper()
+        if not all(c in "0123456789ABCDEF:" for c in addr) or len(addr) != 17:
+            print("ERROR not a Bluetooth address"); sys.exit(1)
+        known = [k for k in load_known() if k["address"] != addr]
+        known.append({"address": addr, "name": " ".join(a[2:])[:40] or "EMBER Motion", "paired": time.strftime("%Y-%m-%d")})
+        save_known(known)
+        print("PAIRED " + addr)
+    elif cmd == "forget" and len(a) == 2:
+        save_known([k for k in load_known() if k["address"] != a[1].upper()])
+        print("FORGOTTEN " + a[1].upper())
+    elif cmd == "status":
+        try:
+            out(json.load(open(STATUS)))
+        except (OSError, ValueError):
+            out({"connected": [], "paired": load_known(), "service": "not running"})
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

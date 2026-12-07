@@ -28,9 +28,28 @@ While the player types into a text box, set game.typing = True: keys then
 only arrive through game.events() (not as actions) and Esc doesn't quit.
 
 Actions: up down left right a b x y lb rb start select
+
+EMBER Motion Controllers (game.motion):
+
+    m = game.motion
+    if m.connected:
+        tx, ty = m.tilt                   # -1..1 left/right and back/forward
+        ax, ay, az = m.accel              # in g (gravity included)
+    for g in m.gestures():                # "tap" "double_tap" "shake" "flick_left" ...
+        ...
+    m.leds.fill((255, 80, 0))             # the controller's LED panel (32 x 32)
+    m.leds.rect(4, 4, 8, 8, (0, 0, 255))
+    m.leds.text(2, 12, "HI", (255, 255, 255))
+    m.leds.show()                         # draw everything since the last show()
+
+Several controllers: game.motion.controllers() lists them; game.motion.get(2)
+is player 2's. Nothing connected: tilt is (0, 0) and drawing does nothing.
 """
 import json
+import math
 import os
+import socket
+import threading
 import time
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -53,6 +72,175 @@ _KEYS = {
     pygame.K_c: "x", pygame.K_v: "y", pygame.K_q: "lb", pygame.K_e: "rb",
     pygame.K_RSHIFT: "select", pygame.K_TAB: "select", pygame.K_p: "start",
 }
+
+
+# ------------------------------------------------------- motion controllers ----
+MOTION_PORT = 47800
+
+
+class _Leds:
+    """Drawing on a motion controller's LED panel. Commands are collected and
+    sent together on show()."""
+
+    def __init__(self, hub, slot):
+        self._hub, self._slot, self._cmds = hub, slot, []
+
+    @staticmethod
+    def _c(colour):
+        return [max(0, min(255, int(v))) for v in colour[:3]]
+
+    def clear(self):
+        self._cmds.append(bytes([0x01]))
+
+    def fill(self, colour):
+        self._cmds.append(bytes([0x02, *self._c(colour)]))
+
+    def brightness(self, level):
+        self._cmds.append(bytes([0x03, max(0, min(255, int(level)))]))
+
+    def rect(self, x, y, w, h, colour):
+        if w > 0 and h > 0:
+            self._cmds.append(bytes([0x07, *(max(0, min(255, int(v))) for v in (x, y, w, h)), *self._c(colour)]))
+
+    def pixel(self, x, y, colour):
+        self.rect(x, y, 1, 1, colour)
+
+    def text(self, x, y, text, colour, size=1):
+        self._cmds.append(bytes([0x04, int(x) & 0xFF, int(y) & 0xFF, *self._c(colour), max(1, min(4, int(size)))])
+                          + str(text).encode("ascii", "replace")[:40])
+
+    def image(self, surface):
+        """Show a pygame Surface (scaled to the panel's size)."""
+        w, h = self._hub.size(self._slot)
+        img = pygame.transform.smoothscale(surface, (w, h)) if surface.get_size() != (w, h) else surface
+        for y in range(h):
+            row = bytearray([0x05, 0, y, w])
+            for x in range(w):
+                r, g, b = img.get_at((x, y))[:3]
+                v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+                row += bytes([v >> 8, v & 0xFF])
+            self._cmds.append(bytes(row))
+
+    def show(self):
+        self._cmds.append(bytes([0x06]))
+        self._hub._send(self._slot, self._cmds)
+        self._cmds = []
+
+
+class MotionController:
+    """One EMBER Motion Controller. See the module docs."""
+
+    def __init__(self, hub, slot):
+        self._hub, self.slot = hub, slot
+        self.leds = _Leds(hub, slot)
+
+    @property
+    def connected(self):
+        return self.slot in self._hub._info
+
+    @property
+    def accel(self):
+        """(x, y, z) acceleration in g, gravity included (lying flat: z = 1)."""
+        return tuple(self._hub._accel.get(self.slot, (0.0, 0.0, 1.0)))
+
+    @property
+    def rotation(self):
+        """(x, y, z) rotation in degrees per second (0 without a gyroscope)."""
+        return tuple(self._hub._gyro.get(self.slot, (0.0, 0.0, 0.0)))
+
+    @property
+    def tilt(self):
+        """(left/right, back/forward) tilt from -1 to 1 (about 90 degrees each way)."""
+        ax, ay, az = self.accel
+        if not self.connected:
+            return (0.0, 0.0)
+        return (max(-1.0, min(1.0, math.atan2(ax, az) / (math.pi / 2))),
+                max(-1.0, min(1.0, math.atan2(ay, az) / (math.pi / 2))))
+
+    def gestures(self):
+        """Gestures since the last call: "tap" "double_tap" "shake" "flick_left"
+        "flick_right" "flick_up" "flick_down"."""
+        return self._hub._take_gestures(self.slot)
+
+    @property
+    def name(self):
+        return self._hub._info.get(self.slot, {}).get("name", "")
+
+
+class _MotionHub:
+    """The connection to the EMBER Motion service (background thread)."""
+
+    def __init__(self):
+        self._info, self._accel, self._gyro, self._gest = {}, {}, {}, {}
+        self._sock = None
+        self._lock = threading.Lock()
+        self._ctrl = {}
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            try:
+                s = socket.create_connection(("127.0.0.1", MOTION_PORT), timeout=3)
+                s.settimeout(None)
+                self._sock = s
+                buf = b""
+                while True:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    buf += data
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        self._handle(json.loads(line))
+            except (OSError, ValueError):
+                pass
+            self._sock = None
+            with self._lock:
+                self._info.clear()
+            time.sleep(2)
+
+    def _handle(self, m):
+        t, c = m.get("t"), m.get("c")
+        with self._lock:
+            if t == "m":
+                self._accel[c], self._gyro[c] = m["a"], m.get("g", [0, 0, 0])
+            elif t == "gesture":
+                self._gest.setdefault(c, []).append(m["g"])
+            elif t == "connected":
+                self._info[c] = m
+            elif t == "disconnected":
+                self._info.pop(c, None)
+            elif t == "hello":
+                self._info = {d["c"]: d for d in m.get("controllers", [])}
+
+    def _take_gestures(self, slot):
+        with self._lock:
+            return self._gest.pop(slot, [])
+
+    def _send(self, slot, cmds):
+        s = self._sock
+        if not s or slot not in self._info or not cmds:
+            return
+        try:
+            s.sendall((json.dumps({"t": "leds", "c": slot, "cmds": [c.hex() for c in cmds]}) + "\n").encode())
+        except OSError:
+            pass
+
+    def size(self, slot):
+        i = self._info.get(slot, {})
+        return i.get("w", 32), i.get("h", 32)
+
+    # Public: the first controller by default.
+    def get(self, slot):
+        if slot not in self._ctrl:
+            self._ctrl[slot] = MotionController(self, slot)
+        return self._ctrl[slot]
+
+    def controllers(self):
+        return [self.get(s) for s in sorted(self._info)]
+
+    def __getattr__(self, name):          # game.motion.tilt etc. = player 1's controller
+        return getattr(self.get(min(self._info) if self._info else 1), name)
 
 
 class Game:
@@ -199,6 +387,13 @@ class Game:
     def running(self):
         self._poll()
         return self._running
+
+    @property
+    def motion(self):
+        """EMBER Motion Controllers (see the module docs). Connects on first use."""
+        if not hasattr(self, "_motion"):
+            self._motion = _MotionHub()
+        return self._motion
 
     def quit(self):
         self._running = False

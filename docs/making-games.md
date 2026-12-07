@@ -161,6 +161,41 @@ time, and the first frame after resuming can report a very large delta (Godot's
 `_process` delta isn't capped; physics catches up at most 8 steps). If your game
 counts time or moves things by `delta`, cap it, e.g. `delta = min(delta, 0.1)`.
 
+## The EMBER Motion Controller
+
+A controller with no sticks or buttons, just movement, and a 32×32 LED panel
+on top. Players pair it in **Settings > Motion controllers**.
+
+**Python (EMBER SDK):**
+
+```python
+m = game.motion
+if m.connected:
+    tx, ty = m.tilt                 # -1..1: tilted left/right, back/forward
+    ax, ay, az = m.accel            # acceleration in g (lying flat: z = 1)
+for g in m.gestures():              # "tap" "double_tap" "shake" "flick_left"
+    ...                             # "flick_right" "flick_up" "flick_down"
+m.leds.fill((255, 80, 0))           # draw on the controller's LED panel...
+m.leds.rect(4, 4, 8, 8, (0, 0, 255))
+m.leds.text(2, 12, "HI", (255, 255, 255))
+m.leds.show()                       # ...and show it (up to ~30 times a second)
+```
+
+`game.motion.controllers()` lists every connected controller (party games);
+`game.motion.get(2)` is player 2's. With none connected, `tilt` is `(0, 0)`
+and drawing does nothing, so offer stick controls too. **Ember Roll** in the
+Store (`store/games/ember-roll`) is a complete example.
+
+**Other engines (Godot, Unity...):** connect to `127.0.0.1:47800` (TCP). Each
+line is one JSON message: `{"t": "m", "c": 1, "a": [x, y, z], "g": [x, y, z]}`
+for motion, `{"t": "gesture", "c": 1, "g": "shake"}`, and `connected` /
+`disconnected` messages. Send `{"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}`
+to draw (commands in `hardware/motion-controller/PROTOCOL.md`).
+
+Design for movement: big, forgiving gestures; show the player what to do on
+the LED panel; and don't need precise rotation, since the prototype has no
+gyroscope (tilt, swings, shakes, taps and flicks all work).
+
 ## Making games run well
 
 Games run on the **EMBER handheld**: an AMD processor whose built-in graphics

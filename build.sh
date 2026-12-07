@@ -139,7 +139,7 @@ rm -f "$CHROOT/etc/ember/allow-http-updates"
 [ "${ALLOW_HTTP_UPDATES:-0}" = 1 ] && touch "$CHROOT/etc/ember/allow-http-updates"   # testing only
 
 # Networking: wired DHCP (networkd), Wi-Fi (iwd), DNS (resolved), clock (timesyncd).
-for u in systemd-networkd.service systemd-resolved.service iwd.service systemd-timesyncd.service bluetooth.service; do
+for u in systemd-networkd.service systemd-resolved.service iwd.service systemd-timesyncd.service bluetooth.service ember-motion.service; do
   inchroot systemctl enable "$u" >/dev/null 2>&1 || true
 done
 ln -sf /run/systemd/resolve/stub-resolv.conf "$CHROOT/etc/resolv.conf"

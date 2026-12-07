@@ -1,0 +1,14 @@
+[Unit]
+Description=EMBER Motion Controllers (connects them; games read them on 127.0.0.1:47800)
+After=bluetooth.service ember-home.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/ember-motion serve
+RuntimeDirectory=ember-motion
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
