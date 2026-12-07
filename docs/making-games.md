@@ -157,8 +157,9 @@ to read. Keep important text and buttons big, and test on the handheld itself.
 **The Xbox button and the sidebar**: pressing the Xbox button pauses your game
 (EMBER stops the process) and opens EMBER's sidebar. When the player resumes,
 your game carries on where it was. It may have missed a few seconds of real
-time, so if it counts time, use the engine's frame delta, capped to a sensible
-maximum (Godot's `delta` already is).
+time, and the first frame after resuming can report a very large delta (Godot's
+`_process` delta isn't capped; physics catches up at most 8 steps). If your game
+counts time or moves things by `delta`, cap it, e.g. `delta = min(delta, 0.1)`.
 
 ## Making games run well
 
