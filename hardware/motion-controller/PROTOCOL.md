@@ -63,3 +63,15 @@ JSON, for example:
 ```json
 {"name": "EMBER Motion", "fw": "0.1", "w": 32, "h": 32, "accel": "LIS3DH", "gyro": false}
 ```
+
+## USB (serial) link
+
+The same controller can be used over its USB cable (115200 baud, text lines),
+e.g. for testing on a PC without Bluetooth:
+
+| Direction | Line | Meaning |
+|---|---|---|
+| to the controller | `S1` / `S0` | start / stop streaming |
+| from the controller | `M ax ay az` | motion sample in milli-g, ~100 per second |
+| from the controller | `G n` | gesture (numbers as above) |
+| to the controller | `L <hex>` | one LEDs command, as hex bytes (e.g. `L 02ff0000` = fill red) |

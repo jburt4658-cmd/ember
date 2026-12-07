@@ -64,51 +64,53 @@ class ServerEvents : public BLEServerCallbacks {
   }
 };
 
-// LED drawing commands (PROTOCOL.md). Runs on the BLE task: keep it quick.
+// LED drawing commands (PROTOCOL.md), from Bluetooth or USB.
+void handleLed(const uint8_t *d, size_t n) {
+  if (n < 1) return;
+  consoleDrew = true;
+  switch (d[0]) {
+    case 0x01:  // clear
+      matrix.fillScreen(0);
+      break;
+    case 0x02:  // fill r g b
+      if (n >= 4) matrix.fillScreen(colour(d[1], d[2], d[3]));
+      break;
+    case 0x03:  // brightness
+      if (n >= 2) brightness = d[1];
+      break;
+    case 0x04:  // text x y r g b size utf8...
+      if (n >= 7) {
+        matrix.setTextWrap(false);
+        matrix.setCursor((int8_t)d[1], (int8_t)d[2]);
+        matrix.setTextColor(colour(d[3], d[4], d[5]));
+        matrix.setTextSize(constrain(d[6], 1, 4));
+        for (size_t i = 7; i < n; i++) matrix.write(d[i]);
+      }
+      break;
+    case 0x05: {  // pixels x y count rgb565be...
+      if (n < 4) break;
+      int x = d[1], y = d[2], count = d[3];
+      for (int i = 0; i < count && 4 + i * 2 + 1 < (int)n; i++) {
+        uint16_t px = (d[4 + i * 2] << 8) | d[5 + i * 2];
+        // Re-apply brightness to the 565 colour.
+        uint8_t r = ((px >> 11) & 0x1F) << 3, g = ((px >> 5) & 0x3F) << 2, b = (px & 0x1F) << 3;
+        matrix.drawPixel(x + i, y, colour(r, g, b));
+      }
+      break;
+    }
+    case 0x06:  // show
+      matrix.show();
+      break;
+    case 0x07:  // rect x y w h r g b
+      if (n >= 8) matrix.fillRect(d[1], d[2], d[3], d[4], colour(d[5], d[6], d[7]));
+      break;
+  }
+}
+
 class LedWrites : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
     auto v = c->getValue();            // String (core 3.x) or std::string (core 2.x)
-    const uint8_t *d = (const uint8_t *)v.c_str();
-    size_t n = v.length();
-    if (n < 1) return;
-    consoleDrew = true;
-    switch (d[0]) {
-      case 0x01:  // clear
-        matrix.fillScreen(0);
-        break;
-      case 0x02:  // fill r g b
-        if (n >= 4) matrix.fillScreen(colour(d[1], d[2], d[3]));
-        break;
-      case 0x03:  // brightness
-        if (n >= 2) brightness = d[1];
-        break;
-      case 0x04:  // text x y r g b size utf8...
-        if (n >= 7) {
-          matrix.setTextWrap(false);
-          matrix.setCursor((int8_t)d[1], (int8_t)d[2]);
-          matrix.setTextColor(colour(d[3], d[4], d[5]));
-          matrix.setTextSize(constrain(d[6], 1, 4));
-          for (size_t i = 7; i < n; i++) matrix.write(d[i]);
-        }
-        break;
-      case 0x05: {  // pixels x y count rgb565be...
-        if (n < 4) break;
-        int x = d[1], y = d[2], count = d[3];
-        for (int i = 0; i < count && 4 + i * 2 + 1 < (int)n; i++) {
-          uint16_t px = (d[4 + i * 2] << 8) | d[5 + i * 2];
-          // Re-apply brightness to the 565 colour.
-          uint8_t r = ((px >> 11) & 0x1F) << 3, g = ((px >> 5) & 0x3F) << 2, b = (px & 0x1F) << 3;
-          matrix.drawPixel(x + i, y, colour(r, g, b));
-        }
-        break;
-      }
-      case 0x06:  // show
-        matrix.show();
-        break;
-      case 0x07:  // rect x y w h r g b
-        if (n >= 8) matrix.fillRect(d[1], d[2], d[3], d[4], colour(d[5], d[6], d[7]));
-        break;
-    }
+    handleLed((const uint8_t *)v.c_str(), v.length());
   }
 };
 
@@ -145,9 +147,14 @@ uint32_t shakePeaks[6];
 uint8_t shakeCount = 0;
 uint32_t lastGestureMs = 0;
 
+// USB mode (no Bluetooth needed): the PC sends "S1" to start streaming;
+// motion goes out as "M ax ay az" lines, gestures as "G n", and LED commands
+// come in as "L <hex bytes>" lines (the same bytes as the Bluetooth LEDs writes).
+bool usbStreaming = false;
+
 void sendGesture(uint8_t g) {
   lastGestureMs = millis();
-  Serial.printf("gesture %d\n", g);
+  Serial.printf("G %d\n", g);
   if (connected) {
     gestureChar->setValue(&g, 1);
     gestureChar->notify();
@@ -234,6 +241,39 @@ void setup() {
 // ----------------------------------------------------------------- loop ----
 uint16_t seq = 0;
 uint32_t lastSample = 0, lastIdle = 0;
+char usbLine[600];
+size_t usbLen = 0;
+
+int hexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+void readUsb() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') {
+      if (usbLen < sizeof(usbLine) - 1) usbLine[usbLen++] = c;
+      continue;
+    }
+    usbLine[usbLen] = 0;
+    if (usbLen >= 2 && usbLine[0] == 'S') {
+      usbStreaming = usbLine[1] == '1';
+    } else if (usbLen > 2 && usbLine[0] == 'L') {
+      static uint8_t bytes[300];
+      size_t n = 0;
+      for (size_t i = 2; i + 1 < usbLen && n < sizeof(bytes); i += 2) {
+        int hi = hexValue(usbLine[i]), lo = hexValue(usbLine[i + 1]);
+        if (hi < 0 || lo < 0) break;
+        bytes[n++] = hi << 4 | lo;
+      }
+      handleLed(bytes, n);
+    }
+    usbLen = 0;
+  }
+}
 
 void loop() {
   uint32_t now = millis();
@@ -247,6 +287,7 @@ void loop() {
     float ay = e.acceleration.y / 9.80665f * G;
     float az = e.acceleration.z / 9.80665f * G;
     detectGestures(ax, ay, az);
+    if (usbStreaming) Serial.printf("M %d %d %d\n", (int)ax, (int)ay, (int)az);
     if (connected) {
       uint8_t p[16] = {0};
       int16_t v[6] = {(int16_t)ax, (int16_t)ay, (int16_t)az, 0, 0, 0};
@@ -260,6 +301,7 @@ void loop() {
       motionChar->notify();
     }
   }
+  readUsb();
   if (!consoleDrew && now - lastIdle > 50) {
     lastIdle = now;
     drawIdle(now);

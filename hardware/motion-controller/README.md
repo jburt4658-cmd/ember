@@ -24,8 +24,17 @@ and every gesture.
 
 ## Test
 
-On a PC with Bluetooth: `pip install bleak`, then `python tools/marble.py`.
+**Over the USB cable** (no Bluetooth needed): `pip install pyserial`, then
+`python tools/marble.py --serial COM3` (use the port Arduino IDE shows under
+Tools > Port; close the Serial Monitor first).
+
+**Over Bluetooth**: `pip install bleak`, then `python tools/marble.py`.
+
 Tilt to roll the marble; tap, double-tap, shake and flick flash the panel.
+
+The USB link uses the same drawing commands as Bluetooth (PROTOCOL.md): the PC
+sends `S1` to start, motion comes back as `M ax ay az` lines and gestures as
+`G n`, and drawing commands go out as `L <hex bytes>` lines.
 
 ## Prototype limits
 
