@@ -11,7 +11,7 @@ coordinates (it scales them for the screen), so one code path handles both.
 """
 import time
 
-import pygame
+import scaled as pygame  # 1280x720 layout, drawn at the real resolution
 
 W, H = 1280, 720
 TAP_SLOP = 14          # px a finger may move and still count as a tap
@@ -47,6 +47,10 @@ class TouchMixin:
     def touch_event(self, ev):
         """Handle a mouse/touch event; True if it was one."""
         t = ev.type
+        if t in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+            # Events come in real pixels; the layout is in 1280x720 units.
+            k = pygame.scale()
+            ev = pygame.event.Event(t, dict(ev.dict, pos=(ev.pos[0] / k, ev.pos[1] / k)))
         if t == pygame.MOUSEBUTTONDOWN and ev.button == 1:
             self.press = {"pos": ev.pos, "t": time.monotonic(), "drag": False,
                           "scroll": self.scroll_target, "swipe": None}

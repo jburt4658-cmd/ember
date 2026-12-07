@@ -5,7 +5,7 @@ which fetches the signed catalog and installs games into ~/games.
 """
 import time
 
-import pygame
+import scaled as pygame  # 1280x720 layout, drawn at the real resolution
 
 W, H = 1280, 720
 TEXT = (240, 236, 232)

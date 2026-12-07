@@ -18,7 +18,7 @@ os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
 os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
 # Keep hearing the controllers while a game has the screen (for the Xbox button).
 os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
-import pygame  # noqa: E402
+import scaled as pygame  # noqa: E402  # 1280x720 layout, drawn at the real resolution
 
 from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
 
@@ -556,6 +556,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
     def __init__(self):
         pygame.display.init()
         pygame.font.init()
+        pygame.set_scale(self.screen_scale())
         self.fonts = Fonts()
         self.input = Input()
         self.recents = Store()
@@ -588,9 +589,21 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         self.system_init()
 
     # ---- setup ------------------------------------------------------------
+    @staticmethod
+    def screen_scale():
+        """How many real pixels per layout pixel: the layout is 1280x720, drawn
+        at the screen's own resolution (1.5 on a 1920x1080 screen)."""
+        if os.environ.get("EMBER_WINDOWED") == "1":
+            return float(os.environ.get("EMBER_SCALE", "1"))
+        try:
+            dw, dh = pygame.display.get_desktop_sizes()[0]
+            return max(0.5, min(dw / W, dh / H))
+        except (pygame.error, IndexError, AttributeError):
+            return 1.0
+
     def open_display(self):
-        """Fullscreen at the screen's own resolution; the GPU scales our
-        1280x720 canvas to fit (letterboxed if the screen isn't 16:9)."""
+        """Fullscreen at the screen's own resolution, drawn at that resolution
+        (see scaled.py), letterboxed if the screen isn't 16:9."""
         windowed = os.environ.get("EMBER_WINDOWED") == "1"
         if windowed:
             self.window = Window("EMBER", size=(W, H))
@@ -601,8 +614,9 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
             self.renderer = Renderer(self.window, accelerated=1, vsync=True)
         except Exception:  # no GPU acceleration: fall back to software
             self.renderer = Renderer(self.window, accelerated=-1)
-        self.renderer.logical_size = (W, H)
-        self.texture = Texture(self.renderer, (W, H), streaming=True)
+        real = (round(W * pygame.scale()), round(H * pygame.scale()))
+        self.renderer.logical_size = real
+        self.texture = Texture(self.renderer, real, streaming=True)
         if self.screen is None:
             self.screen = pygame.Surface((W, H))
         pygame.mouse.set_visible(False)
@@ -618,12 +632,14 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         try:
             logo = pygame.image.load(os.path.join(theme, "logo.png"))
             dot = pygame.image.load(os.path.join(theme, "dot.png"))
-            cx, cy = W // 2, H // 2
-            s.blit(logo, (cx - logo.get_width() // 2, cy - logo.get_height() // 2 - 30))
+            # Plymouth places these in real pixels: convert its offsets to layout units.
+            k = 1 / pygame.scale()
+            cx, cy = W / 2, H / 2
+            s.blit(logo, (cx - logo.lw / 2, cy - logo.lh / 2 - 30 * k))
             for i in range(3):
                 d = dot.copy()
                 d.set_alpha(int(255 * (0.5 + 0.25 * i)))
-                s.blit(d, (cx - 34 + i * 27, cy + 50))
+                s.blit(d, (cx + (-34 + i * 27) * k, cy + 50 * k))
         except (pygame.error, FileNotFoundError):
             pass
         self.present()
@@ -636,7 +652,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         self.window = None
 
     def present(self):
-        self.texture.update(self.screen)
+        self.texture.update(self.screen.s)
         self.renderer.draw_color = (0, 0, 0, 255)
         self.renderer.clear()
         self.renderer.blit(self.texture)
@@ -665,12 +681,19 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         return bg
 
     def vignette(self, surf, strength=120):
-        """Darken the edges a little (cheap: one small blurred mask, scaled up)."""
-        v = pygame.Surface((64, 36), pygame.SRCALPHA)
-        for i in range(18):
-            a = int(strength * (1 - i / 18) ** 2.2)
-            pygame.draw.rect(v, (0, 0, 0, a), (i, i, 64 - 2 * i, 36 - 2 * i), 1, border_radius=max(1, 10 - i // 2))
-        surf.blit(pygame.transform.smoothscale(v, (W, H)), (0, 0))
+        """Darken the edges a little: a smooth radial falloff computed on a tiny
+        image (in real pixels) and scaled up, so there are no bands or rings."""
+        import pygame as real_pg
+        tw, th = 96, 54
+        tiny = real_pg.Surface((tw, th), real_pg.SRCALPHA)
+        for y in range(th):
+            for x in range(tw):
+                dx, dy = (x + 0.5) / tw * 2 - 1, (y + 0.5) / th * 2 - 1
+                d = min(1.0, (dx * dx + dy * dy) ** 0.5 / 1.25)
+                t = max(0.0, (d - 0.45) / 0.55)
+                tiny.set_at((x, y), (0, 0, 0, int(strength * t * t)))
+        big = real_pg.transform.smoothscale(tiny, surf.s.get_size())
+        surf.s.blit(big, (0, 0))
 
     # ---- polish helpers -----------------------------------------------------
     def shadow(self, size, radius=14, spread=18, alpha=150):
@@ -790,6 +813,9 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         except (pygame.error, IndexError, AttributeError):
             return
         if tuple(self.window.size) != want:
+            if abs(self.screen_scale() - pygame.scale()) > 0.01:
+                # A different resolution: start again so everything is drawn at it.
+                os.execv(sys.executable, [sys.executable] + sys.argv)
             self.window.size = want
             self.window.position = (0, 0)
             self.dirty = True

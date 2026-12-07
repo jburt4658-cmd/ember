@@ -16,7 +16,8 @@ import subprocess
 import sys
 import time
 
-import pygame
+import pygame as _rp      # real pixels (the screenshot)
+import scaled as pygame  # 1280x720 layout, drawn at the real resolution
 
 W, H = 1280, 720
 TEXT = (240, 236, 232)
@@ -77,20 +78,22 @@ def grab_screen():
                 if im.bits_per_pixel != 32:
                     return None
                 raw = ctypes.string_at(im.data, im.bytes_per_line * h)
-                surf = pygame.image.frombuffer(raw, (im.bytes_per_line // 4, h), "BGRA")
+                surf = _rp.image.frombuffer(raw, (im.bytes_per_line // 4, h), "BGRA")
                 surf = surf.subsurface((0, 0, w, h)).copy()
             finally:
                 img.contents.f.destroy_image(img)
         finally:
             x11.XCloseDisplay(dpy)
         # Fit 1280x720 (the dashboard's canvas), like the screen does.
-        scale = min(W / w, H / h)
-        sw, sh = max(1, int(w * scale)), max(1, int(h * scale))
-        out = pygame.Surface((W, H))
-        flat = pygame.Surface((w, h))      # drop the (meaningless) alpha byte
+        # Fit the dashboard's canvas (real pixels), then hand it over in layout units.
+        cw, ch = round(W * pygame.scale()), round(H * pygame.scale())
+        fit = min(cw / w, ch / h)
+        sw, sh = max(1, int(w * fit)), max(1, int(h * fit))
+        out = _rp.Surface((cw, ch))
+        flat = _rp.Surface((w, h))      # drop the (meaningless) alpha byte
         flat.blit(surf, (0, 0))
-        out.blit(pygame.transform.smoothscale(flat, (sw, sh)), ((W - sw) // 2, (H - sh) // 2))
-        return out
+        out.blit(_rp.transform.smoothscale(flat, (sw, sh)) if (sw, sh) != (w, h) else flat, ((cw - sw) // 2, (ch - sh) // 2))
+        return pygame.Surface(_real=out, _logical=(W, H))
     except Exception as e:  # never let a screenshot problem break the game
         print("screenshot failed:", e, file=sys.stderr)
         return None
