@@ -38,6 +38,8 @@ libfuse2t64
 fuse3
 # Paid games: licences and unlocking (ember-licence)
 python3-cryptography
+# Delta updates (ember-update applies zstd patches)
+zstd
 # EMBER Motion Controllers (Bluetooth Low Energy, and USB for development)
 python3-bleak
 python3-serial

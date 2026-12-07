@@ -262,6 +262,13 @@ for name in ("filesystem.squashfs", "vmlinuz", "initrd.img"):
 json.dump({"version": version, "build": build, "edition": "full", "required": required,
            "notes": notes, "files": files}, open(os.path.join(d, "manifest.json"), "w"), indent=1)
 PYEOF2
+# Delta updates: small patches from the last few published builds (see
+# tools/make-deltas.py). Optional: without them, consoles download the files whole.
+if [ -n "${DELTA_COUNT:-}" ] && [ "$DELTA_COUNT" != 0 ]; then
+  log "Making delta updates from the last $DELTA_COUNT builds"
+  python3 "$HERE/tools/make-deltas.py" "$OUT/update" --count "$DELTA_COUNT" \
+    || echo "WARNING: no delta updates this time (consoles download the full files)"
+fi
 if [ -f "$SIGNING_KEY" ]; then
   openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$OUT/update/manifest.json" -out "$OUT/update/manifest.sig"
 else

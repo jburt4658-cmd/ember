@@ -44,7 +44,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools dosfstools
+          sudo apt-get install -y debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools dosfstools zstd
 
       - name: Add signing key
         env:
@@ -65,6 +65,8 @@ jobs:
           UPDATE_NOTES: ${{ inputs.notes }}
           UPDATE_REQUIRED: ${{ inputs.required && '1' || '0' }}
           UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/
+          DELTA_COUNT: "3"                  # patches from the last 3 builds (tools/make-deltas.py)
+          GH_TOKEN: ${{ github.token }}
         run: sudo -E ./build.sh
 
       - name: Publish release

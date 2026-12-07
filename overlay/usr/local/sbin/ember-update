@@ -192,6 +192,20 @@ def log(msg):
         pass
 
 
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def valid_parts(parts):
+    return bool(parts) and all(isinstance(p, dict) and "/" not in os.path.basename(str(p.get("path", "x")))
+                               and str(p.get("path", "")).replace("/", "").replace(".", "").replace("-", "").replace("_", "").isalnum()
+                               and isinstance(p.get("size"), int) and len(str(p.get("sha256", ""))) == 64 for p in parts)
+
+
 def download_part(url, path, size, sha, on_bytes):
     """Fetch one chunk into `path`, resuming a partial file and retrying with
     backoff on any network problem. Returns when the chunk is complete and its
@@ -272,7 +286,28 @@ def cmd_apply():
     _, have = local_version()
     if not is_newer(m, have):
         fail("already up to date")
-    total = sum(m["files"][n]["size"] for n in FILES)
+    # For each file: unchanged (copy it from the running system), a patch from
+    # the running system's copy (delta update), or the whole file.
+    progress(1, "Comparing with this version")
+    plan = {}
+    for name in FILES:
+        info = m["files"][name]
+        cur_path = os.path.join(MEDIUM, "images", cur, name)
+        try:
+            cur_sha = file_sha256(cur_path)
+        except OSError:
+            cur_sha = None
+        delta = next((x for x in info.get("deltas") or [] if x.get("from") == cur_sha), None)
+        if cur_sha == info["sha256"]:
+            plan[name] = ("copy", None, cur_path)
+        elif delta and shutil.which("zstd") and valid_parts(delta.get("parts")):
+            plan[name] = ("delta", delta, cur_path)
+        else:
+            plan[name] = ("full", None, None)
+    full_total = sum(m["files"][n]["size"] for n in FILES)
+    total = sum(plan[n][1]["size"] if plan[n][0] == "delta" else (0 if plan[n][0] == "copy" else m["files"][n]["size"])
+                for n in FILES)
+    log("plan: " + ", ".join(f"{n} {plan[n][0]}" for n in FILES) + f" ({total // 1048576} of {full_total // 1048576} MB)")
     remount_rw()
     tdir = os.path.join(MEDIUM, "images", target)
     pdir = os.path.join(tdir, ".download")
@@ -307,7 +342,7 @@ def cmd_apply():
         for n in FILES + ("version",):                 # a half-assembled earlier attempt
             if os.path.exists(os.path.join(tdir, n)):
                 os.remove(os.path.join(tdir, n))
-    if shutil.disk_usage(tdir).free < total * 2 + 50 * 1024 * 1024 - sum(
+    if shutil.disk_usage(tdir).free < full_total + total + 50 * 1024 * 1024 - sum(
             os.path.getsize(os.path.join(pdir, x)) for x in os.listdir(pdir)):
         fail("not enough space on the EMBER partition")
     log(f"downloading release {m['_id']} (build {m.get('build')}) into slot {target}" + (" (resuming)" if same else ""))
@@ -318,32 +353,68 @@ def cmd_apply():
         mb = (done + n) // 1048576
         if mb != last_shown[0]:
             last_shown[0] = mb
-            progress(2 + (done + n) * 88 / max(total, 1), f"Downloading {mb} of {total // 1048576} MB")
+            progress(2 + (done + n) * 88 / max(total, 1), f"Downloading {mb} of {max(1, total // 1048576)} MB")
+
+    def fetch_parts(parts):
+        nonlocal done
+        for part in parts:
+            ppath = os.path.join(pdir, os.path.basename(part["path"]))
+            download_part(base + part["path"], ppath, part["size"], part["sha256"], show)
+            done += part["size"]
+            show(0)
+
+    def join_parts(parts, out_path):
+        h = hashlib.sha256()
+        with open(out_path, "wb") as f:
+            for part in parts:
+                with open(os.path.join(pdir, os.path.basename(part["path"])), "rb") as src:
+                    for block in iter(lambda: src.read(1 << 20), b""):
+                        f.write(block)
+                        h.update(block)
+            f.flush()
+            os.fsync(f.fileno())
+        return h.hexdigest()
+
+    def full_parts(name):
+        info = m["files"][name]
+        return info.get("parts") or [{"path": name, "size": info["size"], "sha256": info["sha256"]}]
 
     try:
         for name in FILES:
-            info = m["files"][name]
-            parts = info.get("parts") or [{"path": name, "size": info["size"], "sha256": info["sha256"]}]
-            for part in parts:
-                ppath = os.path.join(pdir, os.path.basename(part["path"]))
-                download_part(base + part["path"], ppath, part["size"], part["sha256"], show)
-                done += part["size"]
-                show(0)
+            kind, delta, _src = plan[name]
+            if kind == "delta":
+                fetch_parts(delta["parts"])
+            elif kind == "full":
+                fetch_parts(full_parts(name))
         progress(91, "Checking the download")
         for name in FILES:
             info = m["files"][name]
-            parts = info.get("parts") or [{"path": name}]
+            kind, delta, src = plan[name]
             out_path = os.path.join(tdir, name + ".part")
-            whole = hashlib.sha256()
-            with open(out_path, "wb") as f:
-                for part in parts:
-                    with open(os.path.join(pdir, os.path.basename(part["path"])), "rb") as src:
-                        for block in iter(lambda: src.read(1 << 20), b""):
-                            f.write(block)
-                            whole.update(block)
-                f.flush()
-                os.fsync(f.fileno())
-            if whole.hexdigest() != info["sha256"] or os.path.getsize(out_path) != info["size"]:
+            got = None
+            if kind == "copy":
+                progress(91, f"Keeping {name} (unchanged)")
+                shutil.copyfile(src, out_path)
+                got = file_sha256(out_path)
+            elif kind == "delta":
+                progress(92, "Applying the update")
+                patch = os.path.join(pdir, name + ".patch")
+                if join_parts(delta["parts"], patch) == delta["sha256"]:
+                    r = subprocess.run(["zstd", "-d", "-q", "-f", f"--long={int(delta.get('window', 31))}",
+                                        f"--patch-from={src}", patch, "-o", out_path], capture_output=True, text=True)
+                    if r.returncode == 0:
+                        got = file_sha256(out_path)
+                    else:
+                        log(f"{name}: patch failed: {r.stderr.strip()[:300]}")
+                if got != info["sha256"]:
+                    # The patch didn't give the signed file: get the whole file instead.
+                    log(f"{name}: delta didn't match, downloading the whole file")
+                    total += info["size"]
+                    fetch_parts(full_parts(name))
+                    got = join_parts(full_parts(name), out_path)
+            else:
+                got = join_parts(full_parts(name), out_path)
+            if got != info["sha256"] or os.path.getsize(out_path) != info["size"]:
                 shutil.rmtree(tdir, ignore_errors=True)   # chunks fine but whole file isn't: start clean
                 fail(f"{name} is damaged (checksum mismatch)")
             os.rename(out_path, os.path.join(tdir, name))
