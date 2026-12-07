@@ -61,7 +61,13 @@ class TouchMixin:
             if not p["drag"] and (abs(dx) > TAP_SLOP or abs(dy) > TAP_SLOP):
                 p["drag"] = True
                 p["swipe"] = abs(dx) > abs(dy)
-            if p["drag"] and not p["swipe"] and not self.modal and not self.setup and self.tab in (1, 2):
+            if p["drag"] and not p["swipe"] and self.modal and self.modal.get("kind") == "list":
+                # Drag a list: one row per 56 px.
+                m = self.modal
+                start = p.setdefault("list_sel", m["sel"])
+                m["sel"] = max(0, min(len(m["items"]) - 1, start - int(dy / 56)))
+                self.dirty = True
+            elif p["drag"] and not p["swipe"] and not self.modal and not self.setup and self.tab in (1, 2):
                 self.scroll_target = max(0, min(self.max_scroll(), p["scroll"] - dy))
                 self.scroll = self.scroll_target
                 self.dirty = True

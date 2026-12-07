@@ -29,6 +29,10 @@ for d in iwd bluetooth; do
   mountpoint -q /var/lib/$d || mount --bind "$store" /var/lib/$d
 done
 
+# The country's Wi-Fi radio rules (ember-time saves the country here).
+cc=$(cat /run/live/medium/state/country 2>/dev/null || true)
+case "$cc" in [A-Z][A-Z]) iw reg set "$cc" 2>/dev/null || true ;; esac
+
 # The chosen time zone (ember-time saves it here).
 tz=$(cat /run/live/medium/state/timezone 2>/dev/null || true)
 case "$tz" in

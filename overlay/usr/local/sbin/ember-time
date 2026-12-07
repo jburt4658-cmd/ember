@@ -6,6 +6,8 @@
     ember-time auto          if no zone was ever chosen, find it from the
                              internet connection's location and use it
     ember-time detect        find it from the connection's location now
+    ember-time country CC    the console's country (e.g. NZ): sets the Wi-Fi
+                             radio rules (channels, power) for it, and remembers it
 
 The zone is saved in the state folder on the EMBER system drive (the system
 itself is a read-only image), and applied at every boot by ember-home.
@@ -56,6 +58,24 @@ def save(zone):
     os.replace(STATE + ".tmp", STATE)
 
 
+def valid_country(cc):
+    if not re.fullmatch(r"[A-Z]{2}", cc or ""):
+        return False
+    try:
+        return any(line.startswith(cc + "\t") for line in open(os.path.join(ZONEINFO, "iso3166.tab")))
+    except OSError:
+        return False
+
+
+def set_country(cc):
+    os.system("mount -o remount,rw /run/live/medium 2>/dev/null")
+    path = os.path.join(os.path.dirname(STATE), "country") if STATE.startswith("/run/live") else "/var/lib/ember-country"
+    with open(path + ".tmp", "w") as f:
+        f.write(cc + "\n")
+    os.replace(path + ".tmp", path)
+    os.system(f"iw reg set {cc} >/dev/null 2>&1")      # Wi-Fi radio rules for the country
+
+
 def detect():
     for url, parse in SERVICES:
         try:
@@ -79,6 +99,12 @@ def main():
             print("ERROR not a time zone"); sys.exit(1)
         apply(zone); save(zone)
         print("SET " + zone)
+    elif cmd == "country" and len(sys.argv) == 3:
+        cc = sys.argv[2].upper()
+        if not valid_country(cc):
+            print("ERROR not a country code"); sys.exit(1)
+        set_country(cc)
+        print("COUNTRY " + cc)
     elif cmd in ("auto", "detect"):
         if cmd == "auto" and os.path.exists(STATE):
             print("KEEP " + current()); return

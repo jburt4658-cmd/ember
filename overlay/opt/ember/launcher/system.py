@@ -182,6 +182,9 @@ class SystemMixin:
             else:
                 self.start_required_update()
             return
+        if self.profile_needed() and not self.setup and not self.setup_needed():
+            self.start_oobe(then=None)     # set up before the age/country questions existed
+            return
         if st.get("rolledback"):
             self.modal = {"title": "Update didn't start",
                           "lines": ["The last update didn't start properly, so EMBER went back to",
@@ -363,6 +366,10 @@ class SystemMixin:
 
     # -------------------------------------------------------- developer mode ----
     def open_devmode(self):
+        if self.is_child():
+            self.modal = {"title": "Developer mode", "lines": ["Developer mode isn't available on this console."],
+                          "options": [("OK", None)], "sel": 0}
+            return
         active = subprocess.run(["systemctl", "is-active", "ember-portal"], capture_output=True,
                                 text=True).stdout.strip() == "active"
         if not active:
@@ -459,6 +466,11 @@ class SystemMixin:
         st = self.setup
         if st.get("firstrun") == "welcome":
             self.draw_welcome(s)
+            return
+        if st.get("oobe"):
+            # The setup questions are pop-ups: show where we are above them.
+            self.draw_logo(s, (60, 18), 26)
+            self.text(s, st.get("sub", ""), (W - 60, 34), 18, TEXT_DIM, "SemiBold", "midright")
             return
         self.draw_logo(s, (W // 2 - 80, 150), 40)
         self.text(s, st["title"], (W // 2, 270), 40, TEXT, "ExtraBold", "midtop")
@@ -938,11 +950,13 @@ class SystemMixin:
         return False
 
     # -------------------------------------------------------------- lists ----
-    def open_list(self, title, items, on_pick, sel=0, on_back=None, lines=None):
+    def open_list(self, title, items, on_pick, sel=0, on_back=None, lines=None, locked=False, letters=False):
         """A scrolling list pop-up (for long lists, e.g. time zones).
-        items: [(label, value, detail)]; on_pick(value); on_back(): B (default: close)."""
+        items: [(label, value, detail)]; on_pick(value); on_back(): B (default: close).
+        letters: X / Y jump to the next / previous first letter (long alphabetical lists)."""
         self.modal = {"kind": "list", "title": title, "items": items, "sel": max(0, min(sel, len(items) - 1)),
-                      "on_pick": on_pick, "on_back": on_back, "lines": lines or []}
+                      "on_pick": on_pick, "on_back": on_back, "lines": lines or [], "locked": locked,
+                      "letters": letters}
 
     def list_action(self, a):
         m = self.modal
@@ -951,12 +965,23 @@ class SystemMixin:
             m["sel"] = (m["sel"] + (-1 if a == UP else 1)) % n
         elif a in (LB, RB, LEFT, RIGHT) and n:     # page up / down
             m["sel"] = max(0, min(n - 1, m["sel"] + (-6 if a in (LB, LEFT) else 6)))
+        elif a in (X, Y) and n and m.get("letters"):
+            cur = m["items"][m["sel"]][0][:1].upper()
+            order = range(m["sel"] + 1, n) if a == X else range(m["sel"] - 1, -1, -1)
+            for i in order:
+                first = m["items"][i][0][:1].upper()
+                if first != cur:
+                    if a == Y:   # go to the first item of that letter
+                        while i > 0 and m["items"][i - 1][0][:1].upper() == first:
+                            i -= 1
+                    m["sel"] = i
+                    break
         elif a == A and n:
             m["on_pick"](m["items"][m["sel"]][1])
         elif a in (B, START):
             if m.get("on_back"):
                 m["on_back"]()
-            else:
+            elif not m.get("locked"):
                 self.modal = None
 
     def draw_list(self, s, m):
@@ -986,7 +1011,10 @@ class SystemMixin:
             h = max(24, track.height * rows // len(items))
             ty = track.top + (track.height - h) * first // max(1, len(items) - rows)
             pygame.draw.rect(s, TEXT_DIM, (track.left, ty, 4, h), border_radius=2)
-        self.text(s, "A Select   B Back   LB RB Page", (r.left + 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold")
+        hint = "A Select   " + ("" if m.get("locked") and not m.get("on_back") else "B Back   ") + "LB RB Page"
+        if m.get("letters"):
+            hint += "   X Y Letter"
+        self.text(s, hint, (r.left + 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold")
 
     # ---------------------------------------------------------- time zone ----
     TZ_REGIONS = ["Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"]
@@ -1033,7 +1061,7 @@ class SystemMixin:
     def open_timezone(self):
         cur = self.time_zone()
         region_now = cur.split("/")[0]
-        items = [("Find it automatically", "__detect__", "uses your internet connection")]
+        items = [] if self.is_child() else [("Find it automatically", "__detect__", "uses your internet connection")]
         items += [(r, r, "current" if r == region_now else "") for r in self.TZ_REGIONS] + [("UTC", "UTC", "")]
 
         def pick(v):

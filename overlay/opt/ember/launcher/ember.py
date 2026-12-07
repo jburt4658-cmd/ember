@@ -28,6 +28,7 @@ from store import StoreMixin  # noqa: E402
 from firstrun import FirstRunMixin  # noqa: E402
 from guide import GuideMixin  # noqa: E402
 from touch import TouchMixin  # noqa: E402
+from oobe import OobeMixin  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -550,7 +551,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -848,8 +849,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
         if online != getattr(self, "online", None):
             self.online = online
             self.dirty = True
-            if online:
-                self.tz_auto()
+
 
     def rescan(self, announce=False):
         self.mount_sig = mounts_signature()
@@ -1296,6 +1296,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
                 self.input.handle(ev, actions)
             self.input.repeats(actions)
             self.poll_tasks()
+            self.oobe_tick()
             for a in actions:
                 self.on_action(a)
 

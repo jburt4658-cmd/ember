@@ -186,7 +186,7 @@ class FirstRunMixin:
         s.blit(sub, sub.get_rect(midtop=(W // 2, 410)))
         self.hit((0, 0, W, H))   # tap: skip the animation
         if t > 3.2:
-            self.finish_controller_step()   # straight on to network / system download
+            self.start_oobe(then=self.finish_controller_step)   # age, country, time zone, Wi-Fi
 
     def draw_pairing(self, s):
         p = self.pairing
