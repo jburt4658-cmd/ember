@@ -22,8 +22,9 @@
 #define MATRIX_H 32
 
 // ---------------------------------------------------------------- matrix ----
-// Matrix Portal S3 HUB75 pins (from Adafruit's Protomatter examples).
-uint8_t rgbPins[] = {42, 41, 40, 38, 39, 37};
+// Matrix Portal S3 HUB75 pins. This panel's colour channels are in a different
+// order from Adafruit's examples ({42, 41, 40, 38, 39, 37}): R1 G1 B1 R2 G2 B2 here.
+uint8_t rgbPins[] = {40, 42, 41, 37, 38, 39};
 uint8_t addrPins[] = {45, 36, 48, 35, 21};
 uint8_t clockPin = 2, latchPin = 47, oePin = 14;
 // 32x32 panel: 1/16 scan = 4 address lines; 4-bit colour; double-buffered.
