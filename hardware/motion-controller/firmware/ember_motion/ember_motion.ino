@@ -17,7 +17,7 @@
 #include <BLEServer.h>
 #include <BLE2902.h>
 
-#define FW_VERSION "0.2"
+#define FW_VERSION "0.3"
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -68,6 +68,10 @@ class ServerEvents : public BLEServerCallbacks {
 // LED drawing commands (PROTOCOL.md), from Bluetooth or USB.
 void handleLed(const uint8_t *d, size_t n) {
   if (n < 1) return;
+  if (d[0] == 0x09) {                   // back to the controller's own screen (a game quit)
+    consoleDrew = false;
+    return;
+  }
   consoleDrew = true;
   switch (d[0]) {
     case 0x01:  // clear

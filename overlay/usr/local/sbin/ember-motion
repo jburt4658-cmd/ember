@@ -307,6 +307,7 @@ async def serve():
 
     async def on_client(reader, writer):
         hub.clients.add(writer)
+        drew = set()            # controllers this game drew on
         writer.write((json.dumps({"t": "hello", "controllers": [c.describe() for c in hub.ctrls.values()]}) + "\n").encode())
         try:
             while True:
@@ -326,11 +327,16 @@ async def serve():
                         except (ValueError, TypeError):
                             pass
                     ctrl.leds(cmds)
+                    drew.add(ctrl)
         except Exception:
             pass
         finally:
             hub.clients.discard(writer)
             writer.close()
+            # The game quit (or crashed): put its controllers back to their own screen.
+            for ctrl in drew:
+                if hub.ctrls.get(ctrl.slot) is ctrl:
+                    ctrl.leds([bytes([0x09])])
 
     server = await asyncio.start_server(on_client, "127.0.0.1", PORT)
     print(f"EMBER Motion service on 127.0.0.1:{PORT}", flush=True)

@@ -52,6 +52,7 @@ draw into a back buffer; **0x06 show** puts it on the matrix (no flicker).
 | 0x05 pixels | x, y, count, then count x RGB565 (big-endian) | a run of pixels left to right from (x, y) |
 | 0x06 show | (none) | show the back buffer |
 | 0x07 rect | x, y, w, h, r, g, b | filled rectangle |
+| 0x09 idle | (none) | back to the controller's own screen (the console sends it when a game quits) |
 | 0x08 batch | length, command, length, command, ... | several commands in one write (firmware 0.2+, `"proto": 2` in Info): send a whole frame at once |
 
 Send at most one frame per connection interval: Bluetooth can't carry many
