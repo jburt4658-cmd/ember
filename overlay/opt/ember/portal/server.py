@@ -157,6 +157,23 @@ def read_log(name):
         return "(no log yet)"
 
 
+# --------------------------------------------------------------- licences ----
+def licence_helper(*args, data=None):
+    """The console's identity and licences (ember-licence, as root)."""
+    try:
+        r = subprocess.run(["sudo", "-n", "/usr/local/sbin/ember-licence", *args], input=data,
+                           capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": str(e)}
+    text = r.stdout.decode(errors="replace").strip()
+    if r.returncode != 0:
+        return {"error": text.replace("ERROR ", "") or r.stderr.decode(errors="replace").strip() or "failed"}
+    try:
+        return json.loads(text.splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"error": "unexpected answer from ember-licence"}
+
+
 # ------------------------------------------------------------ performance ----
 PERF_DIR = "/run/ember-session/perf"
 _cpu_last = None
@@ -375,6 +392,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, roms())
         if url.path == "/api/perf":
             return self.send(200, perf())
+        if url.path == "/api/device":
+            r = licence_helper("status")
+            return self.send(200 if r.get("id") else 500, r)
         if url.path == "/api/log":
             return self.send(200, read_log(q.get("name", [""])[0]), "text/plain; charset=utf-8")
         return self.send(404, {"error": "not found"})
@@ -410,6 +430,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.upload(q.get("kind", [""])[0], q.get("system", [""])[0], q.get("name", [""])[0])
         if url.path == "/api/delete":
             return self.delete(self.body_json())
+        if url.path == "/api/licence":
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > 65536:
+                return self.send(400, {"error": "licence missing or too big"})
+            r = licence_helper("install", data=self.rfile.read(n))
+            return self.send(400 if r.get("error") else 200, r)
         if url.path == "/api/power":
             action = self.body_json().get("action")
             if action == "dashboard":

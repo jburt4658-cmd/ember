@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""EMBER licences: this console's identity, the games it owns, and unlocking
+paid games. Runs as root (the console user calls it through sudo).
+
+    ember-licence id                      JSON: device id and public key
+    ember-licence status                  JSON: id, backer, free-game credits, owned games
+    ember-licence install < LICENCE       add a signed licence (from the factory tool)
+    ember-licence choose GAME             spend a backer credit on GAME (permanent)
+    ember-licence decrypt GAME WRAPPED BOX < ENCRYPTED > ZIP
+                                          unlock an owned paid game's package
+                                          (BOX: this console's keyring entry, JSON)
+
+It never opens files named by its caller: licences and packages come in on
+stdin and the unlocked package goes out on stdout.
+
+The console's private key and its licences live in the state folder on the
+EMBER system drive, which settings/factory resets keep.
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, "/opt/ember/lib")
+import emberlicence as el  # noqa: E402
+
+PUBKEY = "/etc/ember/licence.pub"
+STATE = ("/run/live/medium/state/licence" if os.path.isdir("/run/live/medium/state")
+         else "/var/lib/ember-licence")
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def fail(msg, code=1):
+    print(f"ERROR {msg}", flush=True)
+    sys.exit(code)
+
+
+def ensure_key():
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    os.chmod(STATE, 0o700)
+    path = os.path.join(STATE, "device.key")
+    if not os.path.exists(path):
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(el.new_device_key())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    priv = open(path, "rb").read()
+    if len(priv) != 32:
+        fail("device key is damaged")
+    return priv
+
+
+def identity():
+    priv = ensure_key()
+    pub = el.device_pub(priv)
+    return priv, pub, el.device_id(pub)
+
+
+def licences(dev_id):
+    """Valid licences for this console."""
+    try:
+        pem = open(PUBKEY, "rb").read()
+    except OSError:
+        return []
+    found = []
+    d = os.path.join(STATE, "licences")
+    for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        try:
+            lic = json.load(open(os.path.join(d, fn)))
+        except (OSError, ValueError):
+            continue
+        if lic.get("device") == dev_id and el.verify_licence(pem, lic):
+            found.append(lic)
+    return found
+
+
+def choices():
+    try:
+        return json.load(open(os.path.join(STATE, "choices.json")))
+    except (OSError, ValueError):
+        return []
+
+
+def status():
+    _, pub, dev = identity()
+    lics = licences(dev)
+    credits = sum(int(l.get("credits", 0)) for l in lics if l.get("kind") == "backer")
+    chosen = [c["game"] for c in choices()]
+    owned = set(chosen)
+    for l in lics:
+        if l.get("kind") == "game" and l.get("game"):
+            owned.add(l["game"])
+    return {"id": dev, "pubkey": el.b64(pub), "backer": any(l.get("kind") == "backer" for l in lics),
+            "credits": max(0, credits - len(chosen)), "owned": sorted(owned), "chosen": chosen}
+
+
+def safe_id(s):
+    return bool(s) and len(s) <= 64 and all(c.isalnum() or c in "-_." for c in s) and not s.startswith(".")
+
+
+def cmd_install():
+    _, _, dev = identity()
+    try:
+        lic = json.loads(sys.stdin.buffer.read(65536))
+        if not isinstance(lic, dict):
+            raise ValueError
+    except ValueError:
+        fail("not a licence")
+    try:
+        pem = open(PUBKEY, "rb").read()
+    except OSError:
+        fail("this build has no licence key")
+    if not el.verify_licence(pem, lic):
+        fail("licence signature is not valid")
+    if lic.get("device") != dev:
+        fail(f"licence is for another console, this one is {dev}")
+    import hashlib
+    d = os.path.join(STATE, "licences")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fn = os.path.join(d, hashlib.sha256(el.canonical(lic)).hexdigest()[:16] + ".json")
+    with open(fn + ".tmp", "w") as f:
+        json.dump(lic, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(fn + ".tmp", fn)
+    out({"ok": True, "status": status()})
+
+
+def cmd_choose(game):
+    if not safe_id(game):
+        fail("bad game id")
+    st = status()
+    if game in st["owned"]:
+        out({"ok": True, "status": st})
+        return
+    if st["credits"] < 1:
+        fail("no free game left to choose")
+    ch = choices() + [{"game": game, "at": int(time.time())}]
+    p = os.path.join(STATE, "choices.json")
+    with open(p + ".tmp", "w") as f:
+        json.dump(ch, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(p + ".tmp", p)
+    out({"ok": True, "status": status()})
+
+
+def cmd_decrypt(game, wrapped, box_json):
+    if not safe_id(game):
+        fail("bad game id")
+    if game not in status()["owned"]:
+        fail("this console doesn't own that game")
+    priv, _, _ = identity()
+    try:
+        store_key = el.unseal(priv, json.loads(box_json))
+        game_key = el.unwrap_key(store_key, wrapped, game)
+    except Exception:
+        fail("couldn't unlock the game key")
+    try:
+        el.decrypt_file(game_key, sys.stdin.buffer, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+    except Exception as e:
+        print(f"ERROR couldn't unlock the game ({e})", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    if cmd == "id":
+        _, pub, dev = identity()
+        out({"id": dev, "pubkey": el.b64(pub)})
+    elif cmd == "status":
+        out(status())
+    elif cmd == "install" and len(a) == 1:
+        cmd_install()
+    elif cmd == "choose" and len(a) == 2:
+        cmd_choose(a[1])
+    elif cmd == "decrypt" and len(a) == 4:
+        cmd_decrypt(*a[1:])
+    else:
+        fail("usage: ember-licence id | status | install < LICENCE | choose GAME | decrypt GAME WRAPPED BOX < IN > OUT", 2)
+
+
+if __name__ == "__main__":
+    main()

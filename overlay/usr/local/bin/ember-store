@@ -4,6 +4,7 @@
     ember-store catalog          JSON: the store's games (signature-checked)
     ember-store install ID       download + verify + install ("PROGRESS n msg" lines)
     ember-store remove ID        uninstall (saves are kept)
+    ember-store claim ID         backers: choose ID as the free paid game (permanent)
 
 The store is a folder of files on the web (by default the "store" release of
 the EMBER GitHub repo): catalog.json, catalog.sig, and one .ember package
@@ -85,6 +86,10 @@ def get_catalog():
     if ok.returncode != 0:
         raise RuntimeError("store signature is not valid")
     cat = json.loads(raw)
+    ring = cat.get("keyring") if isinstance(cat.get("keyring"), dict) else None
+    if ring and not (safe_name(ring.get("file", "")) and len(ring.get("sha256", "")) == 64):
+        ring = None
+    get_catalog.keyring = ring
     games = []
     for g in cat.get("games", []):
         if not (safe_name(g.get("id", "")) and safe_name(g.get("package", ""))
@@ -94,6 +99,20 @@ def get_catalog():
             g["cover"] = ""
         games.append(g)
     return base, games
+
+
+def licence(*args, stdin=None, stdout=None):
+    """Run the licence helper (as root, through sudo)."""
+    return subprocess.run(["sudo", "-n", "/usr/local/sbin/ember-licence", *args], stdin=stdin,
+                          stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def licence_status():
+    try:
+        r = licence("status")
+        return json.loads(r.stdout) if r.returncode == 0 else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def install_dir(g):
@@ -167,11 +186,17 @@ def cmd_catalog():
         base, games = get_catalog()
     except Exception as e:
         return out({"error": str(e)[:200], "games": []})
+    lic = licence_status() if any(g.get("paid") for g in games) else {}
+    owned = set(lic.get("owned", []))
     for g in games:
         g["installed"] = installed_version(g)
         g["cover_path"] = cache_cover(base, g)
+        if g.get("paid"):
+            g["owned"] = g["id"] in owned
+            g.pop("key", None)
     os.makedirs(CACHE, exist_ok=True)
-    out({"games": games, "fetched": time.time()})
+    out({"games": games, "fetched": time.time(), "credits": lic.get("credits", 0),
+         "backer": lic.get("backer", False)})
 
 
 def cmd_install(gid):
@@ -212,6 +237,14 @@ def cmd_install(gid):
     if os.path.getsize(pkg) != g["size"] or h.hexdigest() != g["sha256"]:
         os.remove(pkg)
         fail("download is damaged (checksum mismatch): try again")
+    if g.get("paid"):
+        progress(88, "Unlocking")
+        try:
+            plain = unlock(base, g, pkg)
+        except Exception as e:
+            fail(str(e)[:200])
+        os.remove(pkg)
+        pkg = plain
     progress(90, "Installing")
     tmpdir = tempfile.mkdtemp(prefix=f".{gid}-", dir=root)
     try:
@@ -247,6 +280,46 @@ def cmd_install(gid):
     print("DONE", flush=True)
 
 
+def unlock(base, g, pkg):
+    """Paid games: get this console's sealed store key from the keyring and let
+    the licence helper decrypt the package (it checks the console owns it)."""
+    lic = licence_status()
+    if g["id"] not in lic.get("owned", []):
+        raise RuntimeError("you don't own this game")
+    ring = getattr(get_catalog, "keyring", None)
+    if not ring:
+        raise RuntimeError("the store has no keyring")
+    with fetch(base + ring["file"], timeout=30) as r:
+        raw = r.read(20_000_000)
+    if hashlib.sha256(raw).hexdigest() != ring["sha256"]:
+        raise RuntimeError("store keyring is damaged: try again")
+    box = json.loads(raw).get("devices", {}).get(lic.get("id", ""))
+    if not box:
+        raise RuntimeError("this console isn't registered with the store yet: try again later")
+    plain = pkg + ".zip"
+    with open(pkg, "rb") as fi, open(plain, "wb") as fo:
+        r = licence("decrypt", g["id"], g["key"], json.dumps(box), stdin=fi, stdout=fo)
+    if r.returncode != 0:
+        os.remove(plain)
+        err = (r.stdout if isinstance(r.stdout, bytes) else b"") + (r.stderr or b"")
+        raise RuntimeError(err.decode(errors="replace").replace("ERROR ", "").strip()[:200] or "couldn't unlock the game")
+    return plain
+
+
+def cmd_claim(gid):
+    try:
+        base, games = get_catalog()
+    except Exception as e:
+        fail(str(e)[:200])
+    g = next((x for x in games if x["id"] == gid), None)
+    if not g or not g.get("paid"):
+        fail("only paid games can be claimed")
+    r = licence("choose", gid)
+    if r.returncode != 0:
+        fail((r.stdout or b"").decode(errors="replace").replace("ERROR ", "").strip()[:200] or "couldn't claim it")
+    print("DONE", flush=True)
+
+
 def cmd_remove(gid):
     if not safe_name(gid):
         fail("bad id")
@@ -267,6 +340,8 @@ def main():
         cmd_install(sys.argv[2])
     elif cmd == "remove" and len(sys.argv) > 2:
         cmd_remove(sys.argv[2])
+    elif cmd == "claim" and len(sys.argv) > 2 and safe_name(sys.argv[2]):
+        cmd_claim(sys.argv[2])
     else:
         fail("usage: ember-store catalog | install ID | remove ID")
 

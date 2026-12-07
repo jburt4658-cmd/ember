@@ -15,6 +15,12 @@ upload as the assets of the "store" GitHub release:
     <id>-<version>.png      its cover
     catalog.json            every game, with sizes and SHA-256s
     catalog.sig             Ed25519 signature of catalog.json
+    keyring-<hash>.json     paid games only: the store key, sealed to each console
+
+Paid games: add "price" (e.g. "4.99", in pounds) to the manifest. Their
+packages are encrypted, and only consoles listed in store/devices.json (added
+by tools/ember-factory.py) that own the game can unlock them. See
+overlay/opt/ember/lib/emberlicence.py.
 """
 import hashlib
 import json
@@ -24,6 +30,8 @@ import subprocess
 import sys
 import time
 import zipfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "overlay", "opt", "ember", "lib"))
 
 REQUIRED = ("id", "title", "version", "runtime")
 RUNTIMES = ("python", "exec", "libretro")
@@ -67,6 +75,8 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     games = []
+    store_key = os.urandom(32)   # new every publish: paid game keys are wrapped with it
+    any_paid = False
     for gid in sorted(os.listdir(src)):
         d = os.path.join(src, gid)
         mf = os.path.join(d, "manifest.json")
@@ -81,6 +91,19 @@ def main():
         pkg = f"{gid}-{m['version']}.ember"
         package(d, os.path.join(out, pkg))
         entry = {k: m.get(k, "") for k in ("id", "title", "version", "author", "genre", "players", "description", "runtime")}
+        if m.get("price"):
+            import emberlicence as el
+            try:
+                price = f"{float(m['price']):.2f}"
+            except ValueError:
+                raise SystemExit(f"{mf}: price must be a number like \"4.99\"")
+            game_key = os.urandom(32)
+            plain = os.path.join(out, pkg + ".plain")
+            os.rename(os.path.join(out, pkg), plain)
+            el.encrypt_file(game_key, plain, os.path.join(out, pkg))
+            os.remove(plain)
+            entry.update(paid=True, price=price, key=el.wrap_key(store_key, game_key, gid))
+            any_paid = True
         entry.update(package=pkg, size=os.path.getsize(os.path.join(out, pkg)), sha256=sha256(os.path.join(out, pkg)))
         cover = os.path.join(d, "cover.png")
         if os.path.isfile(cover):
@@ -101,7 +124,23 @@ def main():
         a["kind"] = "app"
         games.insert(0, a)
         print(f"  {a['id']} {a['version']}: app, {a['size'] // 1048576} MB (prebuilt)")
-    json.dump({"updated": int(time.time()), "games": games}, open(os.path.join(out, "catalog.json"), "w"), indent=1)
+    catalog = {"updated": int(time.time()), "games": games}
+    if any_paid:
+        import emberlicence as el
+        devs_file = os.path.join(os.path.dirname(src.rstrip("/")), "devices.json")
+        devices = json.load(open(devs_file)) if os.path.isfile(devs_file) else []
+        ring = {"devices": {}}
+        for dv in devices:
+            pub = el.unb64(dv["pubkey"])
+            if len(pub) != 32 or el.device_id(pub) != dv["id"]:
+                raise SystemExit(f"store/devices.json: bad entry {dv.get('id')}")
+            ring["devices"][dv["id"]] = el.seal(pub, store_key)
+        raw = json.dumps(ring, indent=0).encode()
+        name = f"keyring-{hashlib.sha256(raw).hexdigest()[:12]}.json"
+        open(os.path.join(out, name), "wb").write(raw)
+        catalog["keyring"] = {"file": name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        print(f"  keyring: {len(ring['devices'])} consoles")
+    json.dump(catalog, open(os.path.join(out, "catalog.json"), "w"), indent=1)
     if os.path.isfile(key):
         subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin",
                         "-in", os.path.join(out, "catalog.json"), "-out", os.path.join(out, "catalog.sig")], check=True)

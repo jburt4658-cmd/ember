@@ -16,6 +16,7 @@ on:
     paths:
       - "store/**"
       - "tools/build-store.py"
+      - "overlay/opt/ember/lib/emberlicence.py"
 
 permissions:
   contents: write
@@ -43,6 +44,7 @@ jobs:
 
       - name: Package games and sign the catalog
         run: |
+          python3 -c "import cryptography" 2>/dev/null || pip install --break-system-packages cryptography
           python3 tools/build-store.py store/games out/store keys/update.key
           rm -f keys/update.key
 
@@ -57,12 +59,15 @@ jobs:
           # Games and covers first, catalog last: a console never sees a
           # catalog that points at files that aren't uploaded yet.
           gh release upload store out/store/*.ember out/store/*.png --clobber
+          ls out/store/keyring-*.json >/dev/null 2>&1 && gh release upload store out/store/keyring-*.json --clobber
           gh release upload store out/store/catalog.sig out/store/catalog.json --clobber
           # Remove files the catalog no longer lists (deleted games, old versions).
           python3 - <<'EOF' > keep.txt
           import json
           c = json.load(open("out/store/catalog.json"))
           names = {"catalog.json", "catalog.sig"}
+          if c.get("keyring"):
+              names.add(c["keyring"]["file"])
           for g in c["games"]:
               names.add(g["package"])
               if g.get("cover"):

@@ -57,7 +57,8 @@ class StoreMixin:
             if res.get("error") or not res:
                 st.update(state="error", error=res.get("error") or "Couldn't open the store")
             else:
-                st.update(state="ready", games=res.get("games", []), fetched=time.time(), error="")
+                st.update(state="ready", games=res.get("games", []), fetched=time.time(), error="",
+                          credits=int(res.get("credits") or 0), backer=bool(res.get("backer")))
             self.build()
             want = getattr(self, "store_pending_open", None)
             if want:
@@ -80,6 +81,8 @@ class StoreMixin:
             self.store_refresh(force=self.store["state"] != "loading")
 
     def store_status(self, g):
+        if g.get("paid") and not g.get("owned") and not g.get("installed"):
+            return "claim" if self.store.get("credits", 0) > 0 else "locked"
         if not g.get("installed"):
             return "get"
         if newer(g.get("version", ""), g["installed"]):
@@ -125,7 +128,11 @@ class StoreMixin:
 
     # -------------------------------------------------------------- drawing
     def draw_store_header(self, s, dx):
-        self.text(s, "Free games made for EMBER", (60 + dx, 104), 20, TEXT_DIM, "SemiBold")
+        if self.store.get("credits", 0) > 0:
+            self.text(s, "Kickstarter backer: choose 1 paid game free (look for FREE FOR BACKERS)", (60 + dx, 104), 20,
+                      EMBER_HOT, "Bold")
+        else:
+            self.text(s, "Games made for EMBER", (60 + dx, 104), 20, TEXT_DIM, "SemiBold")
         st = self.store
         if st["state"] == "loading" and not st["games"]:
             self.text(s, "Opening the store…", (W // 2, 330), 26, TEXT_DIM, "Medium", "midtop")
@@ -149,8 +156,10 @@ class StoreMixin:
         self.text(s, g.get("title", ""), (r.left + 18, r.bottom - 54), 22, TEXT, "Bold")
         self.text(s, g.get("genre", "") or g.get("author", ""), (r.left + 18, r.bottom - 26), 15, TEXT_DIM, "SemiBold")
         status = self.store_status(g)
-        label, col = {"get": ("FREE APP" if g.get("kind") == "app" else "FREE", EMBER),
-                      "update": ("UPDATE", EMBER_HOT), "installed": ("INSTALLED", PANEL_HI)}[status]
+        label, col = {"get": ("FREE APP" if g.get("kind") == "app" else ("OWNED" if g.get("paid") else "FREE"), EMBER),
+                      "update": ("UPDATE", EMBER_HOT), "installed": ("INSTALLED", PANEL_HI),
+                      "claim": ("FREE FOR BACKERS", EMBER_HOT),
+                      "locked": (f"£{g.get('price', '')}", EMBER)}[status]
         f = self.fonts.get(14, "Bold")
         bw = f.size(label)[0] + 22
         badge = pygame.Rect(r.right - bw - 16, r.bottom - 44, bw, 26)
@@ -163,6 +172,10 @@ class StoreMixin:
 
     def store_buttons(self, m):
         status = self.store_status(m["g"])
+        if status == "claim":
+            return [("Claim as your free game", "claim")]
+        if status == "locked":
+            return [(f"£{m['g'].get('price', '')}  ·  Coming soon", "soon")]
         if status == "get":
             return [("Install", "install")]
         play = "Open" if m["g"].get("kind") == "app" else "Play"
@@ -186,6 +199,14 @@ class StoreMixin:
             g = m["g"]
             if what == "install":
                 self.store_install(m)
+            elif what == "soon":
+                self.show_toast("Buying games is coming soon")
+            elif what == "claim":
+                self.modal = {"title": f"Claim {g['title']}?",
+                              "lines": ["This is your Kickstarter backer reward.",
+                                        "You can choose one game, and you can't change it later."],
+                              "options": [("Cancel", lambda: self.open_store_game(g)),
+                                          ("Claim it", lambda: self.store_claim(g))], "sel": 0}
             elif what == "play" and g.get("kind") == "app":
                 self.modal = None
                 if g["id"] == "retro":
@@ -227,6 +248,25 @@ class StoreMixin:
 
         self.run_task([STORE, "install", g["id"]], on_line, on_done)
 
+    def store_claim(self, g):
+        self.open_store_game(g)
+        m = self.modal
+        m.update(busy=True, pct=0, step="Claiming your game")
+
+        def done(rc, lines):
+            m["busy"] = False
+            if rc == 0 and "DONE" in lines:
+                g["owned"] = True
+                self.store["credits"] = max(0, self.store.get("credits", 0) - 1)
+                self.build()
+                self.show_toast(f"{g['title']} is yours")
+                if self.modal is m:
+                    self.store_install(m)      # straight on to installing it
+            else:
+                err = next((l[6:] for l in reversed(lines) if l.startswith("ERROR ")), "Couldn't claim it")
+                self.show_toast(err[:70])
+        self.run_task([STORE, "claim", g["id"]], on_done=done)
+
     def store_remove(self, g):
         def done(rc, lines):
             if rc == 0:
@@ -244,7 +284,8 @@ class StoreMixin:
         x = r.left + 552
         self.text(s, g.get("title", ""), (x, r.top + 40), 38, TEXT, "ExtraBold")
         size_mb = g.get("size", 0) / 1048576
-        meta = "  ·  ".join(p for p in (g.get("author"), g.get("genre"),
+        meta = "  ·  ".join(p for p in ((f"£{g['price']}" if g.get("paid") and not g.get("owned") else
+                                         ("Owned" if g.get("paid") else "")), g.get("author"), g.get("genre"),
                                         f"{size_mb:.1f} MB" if size_mb >= 0.1 else "under 0.1 MB",
                                         f"v{g.get('version', '')}") if p)
         self.text(s, meta, (x, r.top + 96), 17, TEXT_DIM, "SemiBold")
@@ -266,11 +307,11 @@ class StoreMixin:
         else:
             bx = r.left + 36
             for i, (label, _w) in enumerate(self.store_buttons(m)):
-                b = pygame.Rect(bx, r.bottom - 96, 230, 54)
+                b = pygame.Rect(bx, r.bottom - 96, max(230, self.fonts.get(20, "Bold").size(label)[0] + 56), 54)
                 sel = i == m["sel"]
                 self.hit(b, (lambda i=i: m.__setitem__("sel", i)))
                 hot = (226, 74, 58) if label == "Uninstall" else EMBER
                 pygame.draw.rect(s, hot if sel else PANEL_HI, b, border_radius=12)
                 self.text(s, label, b.center, 20, DARK_TEXT if sel else TEXT, "Bold", "center")
-                bx += 246
+                bx += b.width + 16
         self.text(s, "B Back", (r.right - 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold", "topright")

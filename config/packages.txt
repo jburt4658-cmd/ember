@@ -33,6 +33,8 @@ libglu1-mesa
 libgles2
 libxkbcommon-x11-0
 libcurl4t64
+# Paid games: licences and unlocking (ember-licence)
+python3-cryptography
 libegl1
 libgl1
 # (Emulation is the separate "Retro" app in the Store: see store/app-src/retro)
