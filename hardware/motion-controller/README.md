@@ -1,0 +1,38 @@
+# EMBER Motion Controller (prototype)
+
+A motion-only controller: no sticks or buttons, just movement, with an LED
+matrix on top. Prototype hardware: **Adafruit Matrix Portal S3** (ESP32-S3,
+LIS3DH accelerometer) + a **32x32 HUB75 RGB LED panel**.
+
+- `PROTOCOL.md`: the Bluetooth protocol (the firmware and EMBER both follow it)
+- `firmware/ember_motion/`: the controller's firmware (Arduino)
+- `tools/marble.py`: test from your PC: tilt to roll a marble on the panel
+
+## Build and flash
+
+1. Arduino IDE > Boards Manager: install **esp32** by Espressif (3.x).
+2. Library Manager: install **Adafruit Protomatter** and **Adafruit LIS3DH**
+   (accept their dependencies, e.g. Adafruit GFX, Adafruit BusIO).
+3. Tools > Board: **Adafruit MatrixPortal ESP32-S3**; Tools > USB CDC On Boot: **Enabled**.
+4. Plug the panel's ribbon cable and power into the Matrix Portal, connect USB-C,
+   open `firmware/ember_motion/ember_motion.ino`, and Upload.
+   (If uploading doesn't start: hold BOOT, press RESET, release BOOT.)
+
+The panel shows an orange flame with blinking dots: it's waiting for a
+console. Serial Monitor (115200) shows whether the accelerometer was found
+and every gesture.
+
+## Test
+
+On a PC with Bluetooth: `pip install bleak`, then `python tools/marble.py`.
+Tilt to roll the marble; tap, double-tap, shake and flick flash the panel.
+
+## Prototype limits
+
+- The LIS3DH is an accelerometer only (no gyroscope): tilt, swings, shakes,
+  taps and flicks work; precise rotation (aiming by turning the wrist) needs a
+  6-axis sensor (e.g. BMI270, LSM6DS3) in the real controller. The protocol
+  already has room for gyroscope data.
+- Runs on USB power (a HUB75 panel draws too much for a small battery).
+  Wake-on-motion sleep and battery reporting come with the real hardware.
+- Gesture thresholds are first guesses: tune them in `detectGestures()`.

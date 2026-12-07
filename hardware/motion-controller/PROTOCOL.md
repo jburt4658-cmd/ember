@@ -1,0 +1,65 @@
+# EMBER Motion Controller: Bluetooth protocol (v1)
+
+The controller is a Bluetooth Low Energy peripheral named **`EMBER Motion`**.
+Everything is in one custom GATT service. Multi-byte numbers are
+little-endian unless noted.
+
+**Service** `4e9a0001-7f21-4c5b-9e1d-6d2a8e1b0000`
+
+| Characteristic | UUID | Properties | What it carries |
+|---|---|---|---|
+| Motion | `4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | motion samples, ~100 per second |
+| Gesture | `4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | one byte per gesture |
+| LEDs | `4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000` | write, write without response | drawing commands |
+| Info | `4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000` | read | JSON: matrix size, sensors, firmware version |
+
+## Motion (notify, 16 bytes)
+
+| Bytes | Type | Meaning |
+|---|---|---|
+| 0-1 | uint16 | sequence number (wraps) |
+| 2-7 | 3 x int16 | acceleration x, y, z in milli-g (gravity included: lying flat, z is about +1000) |
+| 8-13 | 3 x int16 | rotation x, y, z in tenths of a degree per second (0 when there's no gyroscope) |
+| 14 | uint8 | flags: bit 0 = has gyroscope, bit 1 = charging |
+| 15 | uint8 | battery percent (255 = unknown) |
+
+Axes, holding the controller like a TV remote pointing at the screen: x to the
+right, y forward (towards the screen), z up.
+
+## Gesture (notify, 1 byte)
+
+| Value | Gesture |
+|---|---|
+| 1 | tap |
+| 2 | double tap |
+| 3 | shake |
+| 4 | flick left |
+| 5 | flick right |
+| 6 | flick up |
+| 7 | flick down |
+
+## LEDs (write)
+
+Each write is one command: a command byte, then its data. Drawing commands
+draw into a back buffer; **0x06 show** puts it on the matrix (no flicker).
+
+| Command | Data | Effect |
+|---|---|---|
+| 0x01 clear | (none) | clear the back buffer |
+| 0x02 fill | r, g, b | fill the back buffer with one colour |
+| 0x03 brightness | level (0-255) | overall brightness for everything drawn after |
+| 0x04 text | x (int8), y (int8), r, g, b, size (1-4), then UTF-8 text | draw text (5x7 font, size = scale) |
+| 0x05 pixels | x, y, count, then count x RGB565 (big-endian) | a run of pixels left to right from (x, y) |
+| 0x06 show | (none) | show the back buffer |
+| 0x07 rect | x, y, w, h, r, g, b | filled rectangle |
+
+Writes can be up to the negotiated MTU minus 3 bytes (the firmware asks for
+247, so about 120 pixels per 0x05 write).
+
+## Info (read)
+
+JSON, for example:
+
+```json
+{"name": "EMBER Motion", "fw": "0.1", "w": 32, "h": 32, "accel": "LIS3DH", "gyro": false}
+```
