@@ -916,7 +916,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin):
             ("ra", "Retro settings", "RetroArch video, audio, controls") if retro_installed()
             else ("ra", "Retro", "Get it in the Store"),
             ("help", "Adding games", "Store, USB drives, BIOS files"),
-            ("controllers", "Controllers", "Pair an Xbox controller"),
+            ("controllers", "Controllers", "Pair a Bluetooth controller"),
             ("info", "System info", "Drives and version"),
             ("devmode", "Developer mode", "Device Portal for your PC"),
             ("reboot", "Restart", "Restart the console"),

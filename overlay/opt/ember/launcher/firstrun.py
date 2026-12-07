@@ -1,9 +1,10 @@
 """EMBER launcher: first-run setup and the controller pairing screen.
 
-First boot after installing: Welcome -> Connect your controller (animated
-guide, automatic Bluetooth pairing of the strongest Xbox Wireless Controller)
--> network / system download (the required update). Settings > Controllers
-opens the same pairing screen later.
+First boot after installing: Welcome -> network / system download (the
+required update). The handheld has its own controls, so there's no controller
+step; Settings > Controllers opens the pairing screen (animated guide,
+automatic Bluetooth pairing of the strongest Xbox Wireless Controller) for
+anyone who wants an external controller.
 
 The animation frames are pre-rendered (tools/render-controller.py) into
 assets/controller/: power_NNN.png and pair_NNN.png plus anim.json, which says
@@ -180,13 +181,12 @@ class FirstRunMixin:
         title = self.fonts.render("Welcome to EMBER", 56, TEXT, "ExtraBold")
         title.set_alpha(int(255 * fade))
         s.blit(title, title.get_rect(midtop=(W // 2, 330)))
-        sub = self.fonts.render("Let's get your controller connected.", 24, TEXT_DIM, "Medium")
+        sub = self.fonts.render("Let's get you set up.", 24, TEXT_DIM, "Medium")
         sub.set_alpha(int(255 * min(1.0, max(0.0, (t - 0.6) / 0.8))))
         s.blit(sub, sub.get_rect(midtop=(W // 2, 410)))
         self.hit((0, 0, W, H))   # tap: skip the animation
         if t > 3.2:
-            self.setup["firstrun"] = "controller"
-            self.open_pairing(first_run=True)
+            self.finish_controller_step()   # straight on to network / system download
 
     def draw_pairing(self, s):
         p = self.pairing
