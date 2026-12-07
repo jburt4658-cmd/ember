@@ -1,8 +1,8 @@
 #!/bin/sh
-# Keep the boot ramdisk small: AMD/NVIDIA GPU drivers (and their ~100 MB of
-# firmware) load a moment later from the main system instead; the splash uses
-# the firmware framebuffer (simpledrm) until then. Intel graphics (i915, ~15 MB
-# with firmware) stays, so on Intel PCs every connected screen shows the splash from the start.
+# Keep the boot ramdisk small: most GPU drivers (and their ~100 MB of firmware)
+# load a moment later from the main system instead; the splash uses the
+# firmware framebuffer (simpledrm) until then. Kept: the EMBER handheld's AMD
+# graphics (below) and Intel graphics (the test laptop).
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in prereqs) prereqs; exit 0 ;; esac
@@ -20,5 +20,20 @@ for d in amd radeon nouveau xe; do
   rm -rf "${DESTDIR}/usr/lib/modules/${version}/kernel/drivers/gpu/drm/$d" \
          "${DESTDIR}/lib/modules/${version}/kernel/drivers/gpu/drm/$d"
 done
+# The EMBER handheld (AMD Ryzen Z2 Go, "Rembrandt" graphics): its graphics
+# driver and only its own firmware (~2 MB of AMD's ~86 MB), so the splash shows
+# from the start. Copied here by hand: queuing amdgpu normally would pull in
+# the firmware for every AMD GPU.
+moddir="/usr/lib/modules/${version}"
+amd="kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko"
+amdfile=$(grep -o "^${amd}[^:]*" "${moddir}/modules.dep" | head -1)
+if [ -n "$amdfile" ]; then
+  for f in "$amdfile" $(grep "^${amd}" "${moddir}/modules.dep" | cut -d: -f2); do
+    copy_file module "${moddir}/${f}" "${moddir}/${f}"
+  done
+  for fw in /usr/lib/firmware/amdgpu/yellow_carp_*; do
+    [ -e "$fw" ] && copy_file firmware "$fw" "$fw"
+  done
+fi
 depmod -b "${DESTDIR}" "${version}" 2>/dev/null || true
 exit 0
