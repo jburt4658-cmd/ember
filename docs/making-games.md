@@ -62,7 +62,7 @@ while game.running():                      # False after Start + Select, Esc, or
     if game.held("right"):
         x += 300 * game.dt
 
-    game.screen.fill((20, 18, 24))         # always 1280x720, scaled to fit the TV
+    game.screen.fill((20, 18, 24))         # always 1280x720, scaled to fit the screen
     game.text("Hello EMBER", (640, 300), 48, anchor="midtop")
     pygame.draw.circle(game.screen, (255, 112, 40), (int(x), 450), 30)
     game.present()
@@ -136,25 +136,25 @@ program and zip the whole export folder:
 - **Unity**: keep the `_Data` folder and `UnityPlayer.so` next to the program.
 - Windows builds (`.exe`) don't run: export for Linux.
 
-**Controllers** need no special API: use your engine's normal gamepad input.
-In Godot, give every action a Joypad Button / Joypad Axis event in
-**Project Settings > Input Map** (keyboard-only actions won't respond to a
-controller). An Xbox controller works over Bluetooth or USB.
-Don't use the **Xbox button**: EMBER uses it to open its sidebar (pause,
+**Controls** need no special API: the handheld's buttons and sticks reach your
+game as a normal gamepad, so use your engine's usual gamepad input. In Godot,
+give every action a Joypad Button / Joypad Axis event in
+**Project Settings > Input Map** (keyboard-only actions won't respond).
+Don't use the **EMBER button**: EMBER uses it to open its sidebar (pause,
 quit) over your game.
 
 **Sound** works through PulseAudio or ALSA, which Godot and Unity use by default.
 
-**Touchscreen**: the EMBER handheld has a 6.2-inch touchscreen. Touches reach
-your game as normal touch events (Godot: `InputEventScreenTouch` /
-`InputEventScreenDrag`; most engines also turn a tap into a mouse click).
-Touch is optional: make sure everything also works with a controller, since
-consoles plugged into a TV won't have one.
+**Touchscreen**: every EMBER handheld has a 6.2-inch touchscreen, so you can
+design for touch. Touches reach your game as normal touch events (Godot:
+`InputEventScreenTouch` / `InputEventScreenDrag`; most engines also turn a tap
+into a mouse click). Remember the player's hands are usually on the controls:
+touch works best for menus and occasional actions, not as the only way to play.
 
 **Small screen**: on 6.2 inches, text smaller than about 24 px at 1080p is hard
 to read. Keep important text and buttons big, and test on the handheld itself.
 
-**The Xbox button and the sidebar**: pressing the Xbox button pauses your game
+**The EMBER button and the sidebar**: pressing the EMBER button pauses your game
 (EMBER stops the process) and opens EMBER's sidebar. When the player resumes,
 your game carries on where it was. It may have missed a few seconds of real
 time, and the first frame after resuming can report a very large delta (Godot's
