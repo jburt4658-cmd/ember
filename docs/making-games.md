@@ -163,14 +163,16 @@ counts time or moves things by `delta`, cap it, e.g. `delta = min(delta, 0.1)`.
 
 ## Making games run well
 
-EMBER runs on everyday PCs, often old laptops with built-in graphics, not
-gaming PCs. Aim for **60 FPS, or at least a steady 30** on the slowest PC you
-want to support.
+Games run on the **EMBER handheld**: an AMD processor with built-in graphics,
+like other handheld gaming PCs. That's plenty for 2D and for 3D designed with
+care, but it isn't a desktop graphics card, and it runs on a battery: the
+lighter your game, the longer the battery lasts and the cooler the handheld
+stays. Aim for **60 FPS, or at least a steady 30**, on the handheld itself.
 
 ### Measuring
 
-Play the game with the **Device Portal** open on your PC (**Overview**). It
-shows live:
+Play the game on the handheld with the **Device Portal** open on your PC
+(**Overview**). It shows live:
 
 - **Frame rate**, with a graph of the last minute.
 - **CPU** load per core, the **graphics chip**'s speed against its maximum,
@@ -183,15 +185,16 @@ Godot games also write `Project FPS: …` to **Logs > Last game** every second.
 |---|---|---|
 | Graphics chip at or near its max speed | GPU | Resolution, shadows, MSAA, effects (first list below) |
 | One CPU core near 100%, graphics chip not maxed | CPU | Physics, AI, object counts (second list below) |
-| Temperature 90 °C or more, FPS drops after a few minutes | Heat | The PC slows itself to cool down: lighter settings overall |
+| Temperature 90 °C or more, FPS drops after a few minutes | Heat | The handheld slows itself to cool down: lighter settings overall |
 | Nothing maxed out, low FPS | Something else | Loading during play, V-Sync, or waiting on the disk |
 
 ### Lighter on the graphics chip (GPU)
 
-- **Renderer**: in Godot, use **Compatibility** (Project Settings > Rendering >
-  Renderer). Older and built-in graphics often can't run **Forward+** at all,
-  and Godot falls back to Compatibility anyway, without Forward+'s effects
-  (SSR, SSIL, SDFGI, volumetric fog), so design for Compatibility.
+- **Renderer**: in Godot, **Mobile** or **Compatibility** (Project Settings >
+  Rendering > Renderer) are much lighter than **Forward+**. The handheld can
+  run Forward+, but its effects (SSR, SSIL, SDFGI, volumetric fog) are
+  expensive: use them sparingly, or not at all, if you want 60 FPS and good
+  battery life.
 - **Render at a lower resolution**: a 3D resolution scale of 0.6–0.8
   (Godot: `rendering/scaling_3d/scale`) is the single biggest win.
 - **Shadows**: smaller shadow maps, harder (fewer filter samples), and a
@@ -211,18 +214,19 @@ Godot games also write `Project FPS: …` to **Logs > Last game** every second.
 
 ### A good order to try
 
-1. Switch to the Compatibility renderer and check the FPS.
+1. Try the Mobile or Compatibility renderer and check the FPS.
 2. Lower the resolution scale, then the shadow settings, then turn MSAA off.
 3. If the graphics chip still isn't maxed out but FPS is low, cut physics ticks
    and object counts.
-4. Play for 15 minutes and check the temperature and FPS haven't drifted.
+4. Play for 15 minutes and check the temperature and FPS haven't drifted
+   (handhelds heat up, then slow down to cool off).
 5. Then turn things back up one at a time, watching the FPS, until you find
    the limit.
 
 Example: Ash & Asphalt, an open-city Godot game, went from unplayable to a
-steady 23–24 FPS on a 2015 laptop (Intel HD 5500) with smaller, harder
-shadows reaching only 70 m, no MSAA, 80% resolution, physics at 60 ticks, and
-fewer pedestrians and parked cars.
+steady 23–24 FPS on a 2015 test laptop (Intel HD 5500, far weaker than the
+handheld) with smaller, harder shadows reaching only 70 m, no MSAA, 80%
+resolution, physics at 60 ticks, and fewer pedestrians and parked cars.
 
 ## The Retro app
 
