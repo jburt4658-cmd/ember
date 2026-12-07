@@ -37,7 +37,8 @@ my-game/
 - `runtime`:
   - `python`: runs `entry` with Python 3 and pygame (built into EMBER).
   - `exec`: runs `entry` as a Linux x86-64 program. Use it for games exported
-    from Godot, Unity, or written in C/Rust, etc. Mark the file executable.
+    from Godot, Unity, or written in C/Rust, etc. (EMBER marks the file as a
+    program itself, so zips made on Windows work too.)
   - `libretro`: a homebrew ROM played by one of EMBER's emulators. Add
     `"system": "nes"` (or `snes`, `gba`) and `"rom": "game.nes"`.
     Only publish homebrew you have the rights to distribute.
@@ -95,10 +96,115 @@ Everything else is plain [pygame](https://www.pygame.org/docs/).
 
 ## Trying a game on a console
 
-Copy the game folder into a `games/` folder on a USB stick
-(`games/my-game/manifest.json`), plug it in, and it appears under
-**Library > Originals**. These sideloaded games aren't checked or signed, so
-only copy games you trust.
+Two ways (neither is checked or signed, so only install games you trust):
+
+- **Device Portal** (easiest): turn on **Settings > Developer mode** on the
+  console, open the address it shows in a browser on your PC, type the PIN,
+  and drop a zip of the game folder on the **Games** tab.
+- **USB stick**: copy the game folder into a `games/` folder on the stick
+  (`games/my-game/manifest.json`) and plug it in.
+
+The game appears under **Library > Originals**. If it won't start, the
+dashboard says so, and **Logs > Last game** in the Device Portal shows why.
+
+## Games from Godot, Unity and other engines
+
+Export for **Linux, x86_64**, then add a `manifest.json` next to the exported
+program and zip the whole export folder:
+
+```json
+{
+  "id": "neon-bay",
+  "title": "Neon Bay",
+  "version": "1.0",
+  "author": "Your name",
+  "genre": "Action",
+  "players": "1",
+  "description": "One or two sentences for the store page.",
+  "runtime": "exec",
+  "entry": "Neon Bay.x86_64"
+}
+```
+
+- `entry` is the exported program (spaces in the name are fine). The `title`
+  shown on the dashboard doesn't have to match the file name.
+- **Godot**: keep the `.pck` next to the program if your export has one (newer
+  exports often build it into the program). The `.sh` Godot makes is only a
+  helper script: EMBER doesn't need it.
+- **Unity**: keep the `_Data` folder and `UnityPlayer.so` next to the program.
+- Windows builds (`.exe`) don't run: export for Linux.
+
+**Controllers** need no special API: use your engine's normal gamepad input.
+In Godot, give every action a Joypad Button / Joypad Axis event in
+**Project Settings > Input Map** (keyboard-only actions won't respond to a
+controller). An Xbox controller works over Bluetooth or USB.
+Don't use the **Xbox button**: EMBER uses it to open its sidebar (pause,
+quit) over your game.
+
+**Sound** works through PulseAudio or ALSA, which Godot and Unity use by default.
+
+## Making games run well
+
+EMBER runs on everyday PCs, often old laptops with built-in graphics, not
+gaming PCs. Aim for **60 FPS, or at least a steady 30** on the slowest PC you
+want to support.
+
+### Measuring
+
+Play the game with the **Device Portal** open on your PC (**Overview**). It
+shows live:
+
+- **Frame rate**, with a graph of the last minute.
+- **CPU** load per core, the **graphics chip**'s speed against its maximum,
+  and the **temperature**.
+- A line saying what's holding the game back.
+
+Godot games also write `Project FPS: …` to **Logs > Last game** every second.
+
+| What you see | Bottleneck | What helps |
+|---|---|---|
+| Graphics chip at or near its max speed | GPU | Resolution, shadows, MSAA, effects (first list below) |
+| One CPU core near 100%, graphics chip not maxed | CPU | Physics, AI, object counts (second list below) |
+| Temperature 90 °C or more, FPS drops after a few minutes | Heat | The PC slows itself to cool down: lighter settings overall |
+| Nothing maxed out, low FPS | Something else | Loading during play, V-Sync, or waiting on the disk |
+
+### Lighter on the graphics chip (GPU)
+
+- **Renderer**: in Godot, use **Compatibility** (Project Settings > Rendering >
+  Renderer). Older and built-in graphics often can't run **Forward+** at all,
+  and Godot falls back to Compatibility anyway, without Forward+'s effects
+  (SSR, SSIL, SDFGI, volumetric fog), so design for Compatibility.
+- **Render at a lower resolution**: a 3D resolution scale of 0.6–0.8
+  (Godot: `rendering/scaling_3d/scale`) is the single biggest win.
+- **Shadows**: smaller shadow maps, harder (fewer filter samples), and a
+  shorter shadow distance (50–80 m).
+- **No MSAA**; use FXAA if you need smoothing.
+- **Fewer lights that cast shadows**, lower texture sizes, simpler shaders,
+  no SSAO or glow.
+- **Level of detail**: lower-detail models and shorter draw distance far away.
+
+### Lighter on the processor (CPU)
+
+- **Physics at 60 ticks a second**, not 120 (Godot: `physics/common/physics_ticks_per_second`).
+- **Fewer moving things**: pedestrians, cars and particles cost CPU every frame.
+  Spawn fewer, and despawn things far from the player.
+- **Cheaper scripts**: avoid work in every frame that could happen less often
+  (timers, only checking nearby objects).
+
+### A good order to try
+
+1. Switch to the Compatibility renderer and check the FPS.
+2. Lower the resolution scale, then the shadow settings, then turn MSAA off.
+3. If the graphics chip still isn't maxed out but FPS is low, cut physics ticks
+   and object counts.
+4. Play for 15 minutes and check the temperature and FPS haven't drifted.
+5. Then turn things back up one at a time, watching the FPS, until you find
+   the limit.
+
+Example: Ash & Asphalt, an open-city Godot game, went from unplayable to a
+steady 23–24 FPS on a 2015 laptop (Intel HD 5500) with smaller, harder
+shadows reaching only 70 m, no MSAA, 80% resolution, physics at 60 ticks, and
+fewer pedestrians and parked cars.
 
 ## The Retro app
 
