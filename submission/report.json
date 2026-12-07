@@ -1,0 +1,37 @@
+{
+ "result": "pass",
+ "checks": [
+  {
+   "name": "Package",
+   "result": "pass",
+   "detail": "4 files, 134 MB unpacked"
+  },
+  {
+   "name": "Manifest",
+   "result": "pass",
+   "detail": "Ash & Asphalt 1.0 (exec)"
+  },
+  {
+   "name": "Programs",
+   "result": "pass",
+   "detail": "1 Linux x86-64 program(s)/libraries"
+  },
+  {
+   "name": "Antivirus (ClamAV)",
+   "result": "pass",
+   "detail": "clean (3628216 signatures)"
+  },
+  {
+   "name": "Known malware patterns",
+   "result": "pass",
+   "detail": "none found"
+  }
+ ],
+ "game": {
+  "id": "ash-and-asphalt",
+  "title": "Ash & Asphalt",
+  "version": "1.0",
+  "runtime": "exec",
+  "price": null
+ }
+}
