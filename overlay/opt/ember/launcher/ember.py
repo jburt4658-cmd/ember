@@ -29,6 +29,7 @@ from firstrun import FirstRunMixin  # noqa: E402
 from guide import GuideMixin  # noqa: E402
 from touch import TouchMixin  # noqa: E402
 from oobe import OobeMixin  # noqa: E402
+import factory  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdlcontroller
@@ -565,6 +566,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         self.window = None
         self.open_display()
         self.show_boot_frame()   # looks exactly like the boot splash while we load
+        # Volume Up + Volume Down held while booting: factory test mode.
+        self.factory = factory.FactoryMode(self) if factory.factory_requested() else None
         self.bg = self.make_background()
         self.art_cache = {}
         self.tab = 0
@@ -587,7 +590,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         self.touch_init()
         self.store_init()
         self.rescan()
-        self.system_init()
+        if not self.factory:
+            self.system_init()      # (no setup, updates or first run in factory test mode)
 
     # ---- setup ------------------------------------------------------------
     @staticmethod
@@ -1279,6 +1283,19 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         clock = pygame.time.Clock()
         last_minute = None
         while True:
+            if self.factory:
+                for ev in pygame.event.get():
+                    if ev.type == pygame.QUIT:
+                        return
+                    if ev.type in (pygame.JOYDEVICEADDED, getattr(pygame, "CONTROLLERDEVICEADDED", -1)):
+                        self.input.refresh()
+                    self.factory.event(ev)
+                self.poll_tasks()
+                self.factory.tick()
+                self.factory.draw(self.screen)
+                self.present()
+                clock.tick(30)
+                continue
             actions = []
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
