@@ -1,7 +1,8 @@
 name: Deploy Developer Console
 
-# Publishes docs/console (the EMBER Developer Console) to GitHub Pages:
-#   https://jburt4658-cmd.github.io/ember/
+# Publishes the EMBER web tools to GitHub Pages:
+#   https://jburt4658-cmd.github.io/ember/       Developer Console (your team)
+#   https://jburt4658-cmd.github.io/ember/dev/   Developer portal (outside developers)
 # One-time setup: repo Settings > Pages > Source: GitHub Actions.
 
 on:
@@ -9,6 +10,8 @@ on:
   push:
     paths:
       - "docs/console/**"
+      - "docs/devportal/**"
+      - "store/submission.pub"
 
 permissions:
   contents: read
@@ -28,9 +31,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - name: Assemble the site
+        run: |
+          mkdir -p site/dev
+          cp -r docs/console/. site/
+          cp -r docs/devportal/. site/dev/
+          cp store/submission.pub site/submission.pub
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/console
+          path: site
       # GitHub Pages deployments sometimes fail with "try again later": retry.
       - id: deploy1
         continue-on-error: true

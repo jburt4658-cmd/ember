@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMBER Developer Portal</title>
+<script src="config.js"></script>
+<style>
+  :root { --bg:#141314; --panel:#211e1e; --panel2:#2c2827; --line:#3a3533; --text:#f0ece8;
+          --dim:#a0988f; --faint:#6b6460; --ember:#ff7028; --hot:#ffaa3c; --good:#60d678; --bad:#e24a3a; --warn:#ffaa3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:linear-gradient(#141314,#1e1917) fixed; color:var(--text);
+         font:15px/1.5 Inter, "Segoe UI", system-ui, sans-serif; min-height:100vh; }
+  header { display:flex; align-items:center; gap:28px; padding:18px 32px; border-bottom:1px solid var(--line); }
+  .logo { font-weight:800; font-size:22px; letter-spacing:.5px; display:flex; align-items:center; gap:10px; }
+  .logo i { width:14px; height:22px; background:var(--ember); clip-path:polygon(50% 0,100% 45%,50% 100%,0 45%); display:inline-block; }
+  .logo small { font-weight:600; color:var(--dim); font-size:13px; letter-spacing:0; }
+  nav { display:flex; gap:6px; flex:1; }
+  nav button { background:none; border:0; color:var(--dim); font:inherit; font-weight:600; padding:8px 14px; border-radius:8px; cursor:pointer; }
+  nav button.on { color:var(--text); background:var(--panel2); box-shadow:inset 0 -2px var(--ember); }
+  .who { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:10px; }
+  main { max-width:1000px; margin:0 auto; padding:28px 32px 80px; }
+  h2 { margin:0 0 6px; font-size:20px; } h3 { margin:0; font-size:17px; }
+  p.lead { color:var(--dim); margin:0 0 20px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:14px; }
+  .narrow { max-width:440px; margin:40px auto; }
+  button.btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:9px 16px;
+               font:inherit; font-weight:700; cursor:pointer; }
+  button.primary { background:var(--ember); color:#19140f; border-color:var(--ember); }
+  button.danger { color:#ffb4a8; } button.good { color:var(--good); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.link { background:none; border:0; color:var(--hot); font:inherit; font-weight:600; cursor:pointer; padding:0; }
+  input[type=text], input[type=email], input[type=password] { background:#171515; color:var(--text); border:1px solid var(--line);
+               border-radius:10px; padding:10px 12px; font:inherit; width:100%; }
+  label { display:block; font-weight:700; font-size:13px; color:var(--dim); margin:12px 0 6px; }
+  .drop { border:2px dashed var(--line); border-radius:14px; padding:34px; text-align:center; color:var(--dim); cursor:pointer; }
+  .drop.over { border-color:var(--ember); background:rgba(255,112,40,.06); color:var(--text); }
+  .drop b { color:var(--text); }
+  .row { display:flex; gap:16px; align-items:flex-start; }
+  .cover { width:240px; aspect-ratio:16/10; border-radius:10px; background:var(--panel2); object-fit:cover; flex:none; }
+  .meta { display:grid; grid-template-columns:110px 1fr; gap:4px 12px; font-size:14px; margin-top:8px; }
+  .meta span:nth-child(odd) { color:var(--faint); font-weight:600; }
+  .bar { height:8px; background:var(--panel2); border-radius:4px; overflow:hidden; margin-top:12px; }
+  .bar b { display:block; height:100%; width:0; background:var(--ember); transition:width .2s; }
+  .status { color:var(--dim); font-size:13px; margin-top:6px; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:800; letter-spacing:.4px; white-space:nowrap; }
+  .b-good { background:rgba(96,214,120,.15); color:var(--good); } .b-warn { background:rgba(255,170,60,.15); color:var(--warn); }
+  .b-bad { background:rgba(226,74,58,.18); color:#ff9a8c; } .b-run { background:var(--panel2); color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-size:14px; margin-top:12px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--faint); font-size:12px; text-transform:uppercase; letter-spacing:.5px; }
+  .r-pass { color:var(--good); font-weight:700; } .r-warn { color:var(--warn); font-weight:700; } .r-fail { color:#ff9a8c; font-weight:700; }
+  .sub-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .actions { display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+  .muted { color:var(--faint); font-size:13px; }
+  .err { color:#ff9a8c; font-weight:600; margin-top:10px; }
+  .ok { color:var(--good); font-weight:600; margin-top:10px; }
+  code { background:#171515; padding:1px 6px; border-radius:6px; }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%) translateY(20px); opacity:0; background:var(--panel2);
+           border:1px solid var(--line); padding:10px 18px; border-radius:12px; font-weight:600; transition:.2s; pointer-events:none; }
+  #toast.show { opacity:1; transform:translateX(-50%); }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><i></i>EMBER <small>Developer Portal</small></div>
+  <nav id="tabs" hidden>
+    <button data-t="submit">Submit a game</button><button data-t="mine">My submissions</button>
+    <button data-t="review" class="admin" hidden>Review</button><button data-t="devs" class="admin" hidden>Developers</button>
+  </nav>
+  <div class="who" id="who"></div>
+</header>
+<main>
+  <section id="notset" hidden><div class="card narrow"><h2>Not set up yet</h2>
+    <p class="muted">Add your Supabase project's URL and anon key to <code>docs/devportal/config.js</code> (see devportal/README.md).</p></div></section>
+
+  <section id="auth" hidden>
+    <div class="card narrow">
+      <h2 id="authtitle">Sign in</h2>
+      <p class="muted" id="authlead">Make games for the EMBER handheld.</p>
+      <label for="email">Email</label><input type="email" id="email" autocomplete="email">
+      <label for="pass">Password</label><input type="password" id="pass" autocomplete="current-password">
+      <div id="studiorow" hidden><label for="studio">Studio or developer name</label><input type="text" id="studio" maxlength="80"></div>
+      <div class="actions"><button class="btn primary" id="authbtn">Sign in</button>
+        <button class="link" id="authswap">New developer? Create an account</button></div>
+      <div class="err" id="autherr"></div><div class="ok" id="authok"></div>
+    </div>
+  </section>
+
+  <section id="waiting" hidden><div class="card narrow"><h2>Thanks for signing up</h2>
+    <p class="muted">Your developer account is waiting for approval from the EMBER team. You'll be able to submit games once it's
+    approved. Meanwhile, the <a style="color:var(--hot)" href="https://github.com/jburt4658-cmd/ember/blob/claude/ember-os-initial/docs/making-games.md">guide to making games</a>
+    explains how games work on EMBER, and you can test on a devkit with Developer mode.</p>
+    <div class="actions"><button class="btn" onclick="boot()">Check again</button></div></div></section>
+
+  <section id="submit" hidden>
+    <h2>Submit a game</h2>
+    <p class="lead">Drop a zip of the game folder (with its <code>manifest.json</code>). It's encrypted in your browser before
+      upload, then scanned for malware and checked. The EMBER team reviews it before it goes in the Store.</p>
+    <div class="drop" id="drop"><b>Drop a game zip here</b> or click to choose<br><span class="muted">Linux x86-64 builds, up to 4 GB</span></div>
+    <input type="file" id="file" accept=".zip,.ember" hidden>
+    <div class="card" id="preview" hidden style="margin-top:16px">
+      <div class="row">
+        <img class="cover" id="pcover" alt="">
+        <div style="flex:1">
+          <h3 id="ptitle"></h3>
+          <div class="meta" id="pmeta"></div>
+          <label for="price">Price in £ (leave empty for a free game)</label>
+          <input type="text" id="price" placeholder="e.g. 4.99" style="max-width:180px">
+          <label for="note">Note for the reviewers (optional)</label>
+          <input type="text" id="note" placeholder="What's new in this version">
+        </div>
+      </div>
+      <div class="actions"><button class="btn primary" id="sendbtn">Encrypt and submit</button><button class="btn" id="clearbtn">Cancel</button></div>
+      <div class="bar" id="sbar" hidden><b></b></div>
+      <div class="status" id="sstatus"></div>
+      <div class="err" id="serr"></div>
+    </div>
+  </section>
+
+  <section id="mine" hidden>
+    <div class="sub-head"><div><h2>My submissions</h2><p class="lead">Checks take up to 15 minutes, then the EMBER team reviews your game.</p></div>
+      <button class="btn" onclick="loadMine()">Refresh</button></div>
+    <div id="minelist"></div>
+  </section>
+
+  <section id="review" hidden>
+    <div class="sub-head"><div><h2>Review</h2><p class="lead">Approved games are published to the Store within about 10 minutes.</p></div>
+      <button class="btn" onclick="loadReview()">Refresh</button></div>
+    <div id="reviewlist"></div>
+  </section>
+
+  <section id="devs" hidden>
+    <h2>Developers</h2><p class="lead">Approve developers before they can submit games.</p>
+    <div class="card"><table><thead><tr><th>Developer</th><th>Email</th><th>Joined</th><th></th></tr></thead><tbody id="devlist"></tbody></table></div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const CFG = window.EMBER_DEVPORTAL || {};
+const SB = (CFG.supabaseUrl || "").replace(/\/$/, ""), ANON = CFG.supabaseAnonKey || "";
+const PART = 8 * 1024 * 1024, CHUNK = 1024 * 1024;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let session = JSON.parse(localStorage.getItem("ember_dev_session") || "null"), me = null, current = null, timer = null;
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3200); }
+function showOnly(id) { for (const s of document.querySelectorAll("main section")) s.hidden = s.id !== id; }
+
+// ------------------------------------------------------- Supabase (plain fetch) --
+async function sb(path, {method = "GET", body, raw, headers = {}, auth = true} = {}) {
+  if (auth && session && session.expires_at && Date.now() / 1000 > session.expires_at - 60) await refresh();
+  const h = Object.assign({apikey: ANON, Authorization: "Bearer " + (auth && session ? session.access_token : ANON)}, headers);
+  if (body !== undefined && !raw) h["Content-Type"] = "application/json";
+  const r = await fetch(SB + path, {method, headers: h, body: raw ? body : (body !== undefined ? JSON.stringify(body) : undefined)});
+  const text = await r.text();
+  let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!r.ok) {
+    const msg = (data && (data.message || data.msg || data.error_description || data.error)) || r.statusText;
+    const e = new Error(msg); e.status = r.status; throw e;
+  }
+  return data;
+}
+function keep(s) {
+  session = s ? {access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || (Date.now() / 1000 + (s.expires_in || 3600)), user: s.user} : null;
+  if (session) localStorage.setItem("ember_dev_session", JSON.stringify(session)); else localStorage.removeItem("ember_dev_session");
+}
+async function refresh() {
+  const s = await fetch(SB + "/auth/v1/token?grant_type=refresh_token", {method: "POST", headers: {apikey: ANON, "Content-Type": "application/json"},
+                                                                        body: JSON.stringify({refresh_token: session.refresh_token})});
+  if (!s.ok) { keep(null); throw new Error("Please sign in again."); }
+  keep(await s.json());
+}
+const rpc = (fn, args) => sb("/rest/v1/rpc/" + fn, {method: "POST", body: args || {}});
+
+// ---------------------------------------------------------------- sign in ----
+let signingUp = false;
+$("#authswap").onclick = () => {
+  signingUp = !signingUp;
+  $("#authtitle").textContent = signingUp ? "Create a developer account" : "Sign in";
+  $("#authbtn").textContent = signingUp ? "Create account" : "Sign in";
+  $("#authswap").textContent = signingUp ? "Already have an account? Sign in" : "New developer? Create an account";
+  $("#studiorow").hidden = !signingUp; $("#autherr").textContent = ""; $("#authok").textContent = "";
+};
+$("#authbtn").onclick = async () => {
+  $("#autherr").textContent = ""; $("#authok").textContent = "";
+  const email = $("#email").value.trim(), password = $("#pass").value;
+  try {
+    if (signingUp) {
+      if (password.length < 8) throw new Error("Use a password of at least 8 characters.");
+      const r = await sb("/auth/v1/signup", {method: "POST", auth: false, body: {email, password, data: {studio: $("#studio").value.trim()}}});
+      if (r.access_token) { keep(r); boot(); }
+      else $("#authok").textContent = "Check your email to confirm your account, then sign in.";
+    } else {
+      keep(await sb("/auth/v1/token?grant_type=password", {method: "POST", auth: false, body: {email, password}}));
+      boot();
+    }
+  } catch (e) { $("#autherr").textContent = e.message; }
+};
+async function signOut() { try { await sb("/auth/v1/logout", {method: "POST"}); } catch {} keep(null); location.reload(); }
+
+async function boot() {
+  if (!SB || !ANON) return showOnly("notset");
+  if (!session) { $("#tabs").hidden = true; $("#who").textContent = ""; return showOnly("auth"); }
+  try {
+    const uid = session.user.id;
+    me = (await sb(`/rest/v1/profiles?select=*&id=eq.${uid}`))[0];
+    if (!me) throw new Error("Your profile is missing.");
+  } catch (e) { keep(null); showOnly("auth"); $("#autherr").textContent = e.message; return; }
+  $("#who").innerHTML = `${esc(me.studio || me.email)} <button class="btn" id="out">Sign out</button>`;
+  $("#out").onclick = signOut;
+  if (!me.approved && !me.is_admin) { $("#tabs").hidden = true; return showOnly("waiting"); }
+  $("#tabs").hidden = false;
+  document.querySelectorAll(".admin").forEach(b => b.hidden = !me.is_admin);
+  show(me.is_admin ? "review" : "submit");
+}
+function show(tab) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
+  showOnly(tab);
+  clearInterval(timer);
+  const load = {mine: loadMine, review: loadReview, devs: loadDevs}[tab];
+  if (load) { load(); if (tab !== "devs") timer = setInterval(load, 30000); }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+
+// ----------------------------------------------------------- reading the zip ----
+async function zipEntries(file) {
+  const tailLen = Math.min(file.size, 66000);
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("This isn't a zip file.");
+  const count = tail.getUint16(eocd + 10, true), cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+  if (cdOff === 0xffffffff || count === 0xffff) throw new Error("Zips over 4 GB aren't supported yet.");
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const out = [], dec = new TextDecoder();
+  for (let p = 0, n = 0; n < count; n++) {
+    if (cd.getUint32(p, true) !== 0x02014b50) throw new Error("The zip is damaged.");
+    const method = cd.getUint16(p + 10, true), csize = cd.getUint32(p + 20, true);
+    const nlen = cd.getUint16(p + 28, true), xlen = cd.getUint16(p + 30, true), clen = cd.getUint16(p + 32, true);
+    out.push({name: dec.decode(new Uint8Array(cd.buffer, p + 46, nlen)), method, csize, off: cd.getUint32(p + 42, true)});
+    p += 46 + nlen + xlen + clen;
+  }
+  return out;
+}
+async function zipRead(file, e) {
+  const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
+  const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+  const blob = file.slice(start, start + e.csize);
+  if (e.method === 0) return new Uint8Array(await blob.arrayBuffer());
+  if (e.method !== 8) throw new Error("Unsupported zip compression.");
+  return new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+}
+async function pick(file) {
+  $("#serr").textContent = ""; $("#sstatus").textContent = ""; $("#sbar").hidden = true;
+  try {
+    const entries = await zipEntries(file);
+    let me_ = entries.find(e => e.name === "manifest.json") || entries.find(e => /^[^/]+\/manifest\.json$/.test(e.name));
+    if (!me_) throw new Error("No manifest.json in the zip (at the top, or in one folder).");
+    const prefix = me_.name.slice(0, me_.name.length - "manifest.json".length);
+    const m = JSON.parse(new TextDecoder().decode(await zipRead(file, me_)));
+    for (const k of ["id", "title", "version", "runtime"]) if (!m[k]) throw new Error(`manifest.json is missing "${k}".`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m.id)) throw new Error("The id can only use letters, numbers, . _ and -.");
+    const ce = entries.find(e => e.name === prefix + "cover.png");
+    $("#pcover").src = ce ? URL.createObjectURL(new Blob([await zipRead(file, ce)], {type: "image/png"}))
+                          : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    $("#ptitle").textContent = m.title;
+    $("#pmeta").innerHTML = [["id", m.id], ["Version", m.version], ["Runtime", m.runtime], ["Start file", m.entry || "–"],
+      ["Size", (file.size / 1048576).toFixed(1) + " MB"], ["Files", entries.length]].map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("");
+    $("#price").value = m.price || "";
+    current = {file, manifest: m};
+    $("#preview").hidden = false; $("#sendbtn").disabled = false;
+  } catch (e) { current = null; $("#preview").hidden = false; $("#serr").textContent = e.message; $("#sendbtn").disabled = true; }
+}
+const drop = $("#drop");
+drop.onclick = () => $("#file").click();
+$("#file").onchange = e => e.target.files[0] && pick(e.target.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && pick(e.dataTransfer.files[0]); };
+$("#clearbtn").onclick = () => { current = null; $("#preview").hidden = true; $("#file").value = ""; };
+
+// --------------------------------------------------- encrypt and submit ----
+async function submit() {
+  if (!current) return;
+  const {file, manifest: m} = current;
+  const price = $("#price").value.trim();
+  if (price && !/^[0-9]+(\.[0-9]{1,2})?$/.test(price)) { $("#serr").textContent = "Price must be a number like 4.99, or empty."; return; }
+  $("#sendbtn").disabled = true; $("#serr").textContent = ""; $("#sbar").hidden = false;
+  const bar = $("#sbar b"), status = $("#sstatus");
+  const set = (pct, msg) => { bar.style.width = pct + "%"; status.textContent = msg; };
+  try {
+    set(1, "Preparing…");
+    const pem = await (await fetch("../submission.pub")).text();
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), c => c.charCodeAt(0));
+    const rsa = await crypto.subtle.importKey("spki", der, {name: "RSA-OAEP", hash: "SHA-256"}, false, ["encrypt"]);
+    const key = await crypto.subtle.generateKey({name: "AES-GCM", length: 256}, true, ["encrypt"]);
+    const wrapped = new Uint8Array(await crypto.subtle.encrypt({name: "RSA-OAEP"}, rsa, await crypto.subtle.exportKey("raw", key)));
+    const sid = await rpc("start_submission", {p_game: m.id, p_title: m.title, p_version: String(m.version), p_runtime: m.runtime,
+      p_price: price, p_note: $("#note").value.trim(), p_size: file.size, p_wrapped_key: btoa(String.fromCharCode(...wrapped))});
+    const base = crypto.getRandomValues(new Uint8Array(8)), enc = new TextEncoder();
+    let pieces = [enc.encode("EMBERENC1\n"), base], pieceBytes = 18, nparts = 0;
+    const flush = async () => {
+      const blob = new Blob(pieces), name = `${sid}/part-${String(nparts).padStart(3, "0")}.bin`;
+      for (let attempt = 0; ; attempt++) {
+        try { await sb(`/storage/v1/object/submissions/${name}`, {method: "POST", raw: true, body: blob, headers: {"Content-Type": "application/octet-stream"}}); break; }
+        catch (e) {
+          if (attempt >= 4 || [400, 401, 403].includes(e.status)) throw e;
+          status.textContent = `Connection problem, retrying part ${nparts + 1}…`;
+          await new Promise(r => setTimeout(r, 2000 * 2 ** attempt));
+        }
+      }
+      nparts++; pieces = []; pieceBytes = 0;
+    };
+    for (let i = 0, off = 0; ; i++) {
+      const plain = new Uint8Array(await file.slice(off, off + CHUNK).arrayBuffer());
+      off += plain.length;
+      const last = off >= file.size;
+      const iv = new Uint8Array(12); iv.set(base); new DataView(iv.buffer).setUint32(8, i);
+      const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv, additionalData: enc.encode(last ? "last" : "more"), tagLength: 128}, key, plain));
+      const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, ct.length);
+      pieces.push(len, ct); pieceBytes += 4 + ct.length;
+      if (i % 8 === 0) set(Math.min(97, 2 + 95 * off / (file.size + 1)), `Encrypting and uploading… ${(off / 1048576).toFixed(0)} of ${(file.size / 1048576).toFixed(0)} MB`);
+      if (pieceBytes >= PART) await flush();
+      if (last) break;
+    }
+    if (pieceBytes) await flush();
+    await rpc("finish_upload", {p_id: sid, p_parts: nparts});
+    set(100, "Submitted. Checks run within about 10 minutes: see My submissions.");
+    toast(`${m.title} submitted`);
+    current = null; $("#file").value = "";
+    setTimeout(() => { $("#preview").hidden = true; show("mine"); }, 1500);
+  } catch (e) { $("#serr").textContent = e.message; $("#sendbtn").disabled = false; }
+}
+$("#sendbtn").onclick = submit;
+
+// ----------------------------------------------------------- submissions ----
+const STATUS = {uploading: ["UPLOADING", "run"], uploaded: ["WAITING FOR CHECKS", "run"], checking: ["CHECKING", "run"],
+  passed: ["PASSED · IN REVIEW", "good"], warn: ["PASSED WITH WARNINGS · IN REVIEW", "warn"], failed: ["FAILED CHECKS", "bad"],
+  approved: ["APPROVED · PUBLISHING", "good"], rejected: ["NOT APPROVED", "bad"], published: ["IN THE STORE", "good"], error: ["COULDN'T CHECK", "bad"]};
+function reportTable(r) {
+  if (!r || !r.checks) return "";
+  return `<table><thead><tr><th>Check</th><th>Result</th><th>Details</th></tr></thead><tbody>` +
+    r.checks.map(c => `<tr><td>${esc(c.name)}</td><td class="r-${c.result}">${c.result}</td><td>${esc(c.detail)}</td></tr>`).join("") + `</tbody></table>`;
+}
+function subCard(s, extra = "", who = "") {
+  const [label, cls] = STATUS[s.status] || [s.status, "run"];
+  return `<div class="card" data-id="${s.id}"><div class="sub-head"><div><h3>${esc(s.title)} <span class="muted">v${esc(s.version)}</span></h3>
+    <div class="muted">${who}${s.price ? "£" + esc(s.price) : "Free"} · ${(s.size / 1048576).toFixed(1)} MB · ${new Date(s.created_at).toLocaleString()}${s.note ? " · " + esc(s.note) : ""}</div></div>
+    <span class="badge b-${cls}">${label}</span></div>
+    ${s.review_note ? `<p class="muted">Reviewer: ${esc(s.review_note)}</p>` : ""}${reportTable(s.report)}${extra}</div>`;
+}
+async function loadMine() {
+  const list = $("#minelist");
+  try {
+    const subs = await sb(`/rest/v1/submissions?select=*&developer=eq.${me.id}&order=created_at.desc&limit=50`);
+    if (!subs.length) { list.innerHTML = `<div class="card muted">Nothing submitted yet.</div>`; return; }
+    list.innerHTML = subs.map(s => subCard(s, ["approved", "published", "rejected"].includes(s.status) ? "" :
+      `<div class="actions"><button class="btn danger" onclick="withdraw('${s.id}')">Withdraw</button></div>`)).join("");
+  } catch (e) { list.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+async function withdraw(id) {
+  if (!confirm("Withdraw this submission?")) return;
+  try { await rpc("withdraw_submission", {p_id: id}); loadMine(); } catch (e) { toast(e.message); }
+}
+async function loadReview() {
+  const list = $("#reviewlist");
+  try {
+    const subs = await sb(`/rest/v1/submissions?select=*,profiles(studio,email)&status=in.(uploaded,checking,passed,warn,failed,error,approved)&order=created_at.asc&limit=50`);
+    if (!subs.length) { list.innerHTML = `<div class="card muted">Nothing to review.</div>`; return; }
+    list.innerHTML = subs.map(s => {
+      const who = `${esc(s.profiles?.studio || s.profiles?.email || "")} · `;
+      const canApprove = ["passed", "warn"].includes(s.status), canReject = ["passed", "warn", "failed", "error"].includes(s.status);
+      const extra = (canApprove || canReject) ? `<label for="n-${s.id}">Note to the developer (optional)</label><input type="text" id="n-${s.id}">
+        <div class="actions">${canApprove ? `<button class="btn primary" onclick="review('${s.id}', true)">Approve and publish</button>` : ""}
+        ${canReject ? `<button class="btn danger" onclick="review('${s.id}', false)">Don't approve</button>` : ""}</div>` : "";
+      return subCard(s, extra, who);
+    }).join("");
+  } catch (e) { list.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+async function review(id, ok) {
+  const note = $("#n-" + id)?.value || "";
+  if (!ok && !note && !confirm("Reject without a note for the developer?")) return;
+  try { await rpc("review_submission", {p_id: id, p_approve: ok, p_note: note}); toast(ok ? "Approved: it'll be in the Store in about 10 minutes" : "Not approved"); loadReview(); }
+  catch (e) { toast(e.message); }
+}
+async function loadDevs() {
+  const tbody = $("#devlist");
+  try {
+    const devs = await sb("/rest/v1/profiles?select=*&order=created_at.desc&limit=200");
+    tbody.innerHTML = devs.map(d => `<tr><td>${esc(d.studio || "–")}${d.is_admin ? ' <span class="badge b-good">ADMIN</span>' : ""}</td><td>${esc(d.email)}</td>
+      <td class="muted">${new Date(d.created_at).toLocaleDateString()}</td>
+      <td>${d.is_admin ? "" : d.approved ? `<button class="btn danger" onclick="approveDev('${d.id}', false)">Revoke</button>`
+                                         : `<button class="btn good" onclick="approveDev('${d.id}', true)">Approve</button>`}</td></tr>`).join("");
+  } catch (e) { tbody.innerHTML = `<tr><td colspan="4" class="err">${esc(e.message)}</td></tr>`; }
+}
+async function approveDev(id, ok) {
+  try { await rpc("approve_developer", {p_dev: id, p_ok: ok}); toast(ok ? "Developer approved" : "Access revoked"); loadDevs(); }
+  catch (e) { toast(e.message); }
+}
+boot();
+</script>
+</body>
+</html>

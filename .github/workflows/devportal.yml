@@ -1,0 +1,78 @@
+name: Developer portal sync
+
+# Every 10 minutes: scans new uploads from the developer portal (Supabase) and
+# publishes the ones an admin approved. See devportal/README.md.
+# Needs: repository variable SUPABASE_URL, secrets SUPABASE_SERVICE_KEY and SUBMISSION_KEY.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: store-sources
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+    steps:
+      - name: Anything to do?
+        id: pending
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_KEY" ]; then
+            echo "Developer portal not set up yet (SUPABASE_URL / SUPABASE_SERVICE_KEY)."; echo "work=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          counts=$(curl -fsS "$SUPABASE_URL/rest/v1/submissions?select=status&status=in.(uploaded,approved)" \
+                     -H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY")
+          echo "$counts"
+          if [ "$counts" = "[]" ]; then echo "work=0" >> "$GITHUB_OUTPUT"; else echo "work=1" >> "$GITHUB_OUTPUT"; fi
+          case "$counts" in *uploaded*) echo "scan=1" >> "$GITHUB_OUTPUT" ;; esac
+
+      - if: steps.pending.outputs.work == '1'
+        uses: actions/checkout@v4
+
+      - name: Set up
+        if: steps.pending.outputs.work == '1'
+        env:
+          KEY: ${{ secrets.SUBMISSION_KEY }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || pip install --break-system-packages cryptography
+          mkdir -p keys && (umask 077; printf '%s\n' "$KEY" > keys/submission.key)
+          git config user.name "EMBER publisher"
+          git config user.email "actions@users.noreply.github.com"
+
+      - name: Antivirus (ClamAV)
+        if: steps.pending.outputs.scan == '1'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clamav clamav-freshclam >/dev/null
+          sudo systemctl stop clamav-freshclam 2>/dev/null || true
+          for i in 1 2 3; do sudo freshclam --quiet && break; sleep 20; done
+
+      - name: Check new uploads
+        if: steps.pending.outputs.scan == '1'
+        run: python3 tools/devportal_sync.py check
+
+      - name: Publish approved games
+        id: publish
+        if: steps.pending.outputs.work == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/devportal_sync.py publish
+
+      - name: Republish the Store
+        if: steps.publish.outputs.published == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run store.yml --ref "${{ github.event.repository.default_branch }}"
+
+      - if: always()
+        run: rm -f keys/submission.key
