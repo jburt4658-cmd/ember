@@ -6,6 +6,7 @@
                            signal, then pair, trust and connect it.
                            Prints "STATUS <state> <detail>" lines, then
                            "DONE <name>" or "ERROR <message>".
+    ember-bt scan [SECS]   troubleshooting: list every nearby device and its signal
     ember-bt forget MAC    remove a paired controller
 
 Once trusted, a controller reconnects by itself whenever it's turned on.
@@ -132,6 +133,45 @@ def cmd_status():
     print(json.dumps({"adapter": bool(found), "powered": "Powered: yes" in shown, "controllers": paired}), flush=True)
 
 
+def logline(text):
+    try:
+        with open(LOG, "a") as f:
+            f.write(text.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def stop_stray_bluetoothctl():
+    """Earlier attempts (e.g. a closed pairing screen) can leave bluetoothctl
+    scanning or holding the agent: stop those before starting fresh."""
+    me = os.getpid()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+        except OSError:
+            continue
+        if cmd and os.path.basename(cmd[0]) == b"bluetoothctl":
+            try:
+                os.kill(int(pid), 15)
+            except OSError:
+                pass
+
+
+def forget_stale_controllers():
+    """A controller left half-paired by a failed attempt can stop it pairing
+    again: forget any known controller that isn't connected."""
+    for mac in re.findall(r"Device " + MAC, btctl("devices", timeout=3), re.I):
+        d = info(mac)
+        half_done = d.get("paired") != "yes" or d.get("trusted") != "yes"
+        # Only leftovers of failed attempts: a properly paired controller that's
+        # just switched off (paired and trusted) is kept.
+        if is_controller(d.get("name") or d.get("alias")) and d.get("connected") != "yes" and half_done:
+            logline(f"forgetting stale controller entry {mac} (paired={d.get('paired')})")
+            btctl("remove", mac, timeout=5)
+
+
 def scan_for_controller(seconds):
     """Watch bluetoothctl's own scan output: names and signal strengths
     (RSSI) of everything nearby. Returns the strongest controller seen."""
@@ -152,6 +192,7 @@ def scan_for_controller(seconds):
                 raw = None
             while raw is not None:
                 line = ANSI.sub("", raw)
+                logline("scan: " + line)
                 m = re.search(r"Device " + MAC + r"(.*)$", line, re.I)
                 if m:
                     mac, rest = m.group(1).upper(), m.group(2).strip()
@@ -201,7 +242,7 @@ class Session:
     after the pair command.) Everything is logged to /run/ember-bt.log."""
 
     def __init__(self):
-        self.log = open(LOG, "w")
+        self.log = open(LOG, "a")
         self.lines = queue.Queue()
         self.proc = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -268,6 +309,9 @@ def cmd_pair(seconds):
     if not wait_for_adapter():
         say("ERROR", "No Bluetooth:", why_no_adapter())
         return 1
+    open(LOG, "w").close()
+    stop_stray_bluetoothctl()
+    forget_stale_controllers()
     btctl("power", "on", timeout=3)
     btctl("pairable", "on", timeout=3)
     say("STATUS searching Looking for controllers")
@@ -318,6 +362,39 @@ def cmd_pair(seconds):
         sess.close()
 
 
+def cmd_scan(seconds):
+    """For troubleshooting: every Bluetooth device nearby, with name and signal."""
+    if not wait_for_adapter(10):
+        print("No Bluetooth:", why_no_adapter())
+        return 1
+    stop_stray_bluetoothctl()
+    btctl("power", "on", timeout=3)
+    print(f"Scanning for {seconds} s (put the controller in pairing mode now)...", flush=True)
+    seen = {}
+    proc = subprocess.Popen(["bluetoothctl", "--timeout", str(seconds), "scan", "on"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for raw in proc.stdout:
+        m = re.search(r"Device " + MAC + r"(.*)$", ANSI.sub("", raw), re.I)
+        if not m:
+            continue
+        mac, rest = m.group(1).upper(), m.group(2).strip()
+        d = seen.setdefault(mac, {"name": "", "rssi": ""})
+        r = re.search(r"RSSI:.*?(-\d+)", rest)
+        if r:
+            d["rssi"] = r.group(1)
+        elif rest and ":" not in rest[:12]:
+            d["name"] = d["name"] or rest
+    for mac, d in seen.items():
+        if not d["name"]:
+            d["name"] = info(mac).get("name", "?")
+    print(f"{'ADDRESS':18} {'SIGNAL':>7}  NAME")
+    for mac, d in sorted(seen.items(), key=lambda x: -int(x[1]["rssi"] or -999)):
+        print(f"{mac:18} {d['rssi'] + ' dBm' if d['rssi'] else '':>7}  {d['name']}" + ("   <- controller" if is_controller(d["name"]) else ""))
+    if not seen:
+        print("Nothing found.")
+    return 0
+
+
 def cmd_forget(mac):
     out = btctl("remove", mac, timeout=5)
     print("DONE" if "removed" in out.lower() else "ERROR not paired", flush=True)
@@ -330,10 +407,12 @@ def main():
         cmd_status()
     elif cmd == "pair":
         sys.exit(cmd_pair(int(sys.argv[2]) if len(sys.argv) > 2 else 60))
+    elif cmd == "scan":
+        sys.exit(cmd_scan(int(sys.argv[2]) if len(sys.argv) > 2 else 20))
     elif cmd == "forget" and len(sys.argv) > 2 and re.fullmatch(MAC, sys.argv[2], re.I):
         sys.exit(cmd_forget(sys.argv[2]))
     else:
-        print("usage: ember-bt status | pair [SECS] | forget MAC")
+        print("usage: ember-bt status | pair [SECS] | scan [SECS] | forget MAC")
 
 
 if __name__ == "__main__":
