@@ -40,7 +40,21 @@ jobs:
           export PATH="$HOME/bin:$PATH"
           arduino-cli config init
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          for i in 1 2 3; do arduino-cli core update-index && arduino-cli core install esp32:esp32 && break; sleep 20; done
+          for i in 1 2 3; do arduino-cli core update-index && break; sleep 20; done
+          # The newest 3.x board package: the firmware is written for 3.x (as in
+          # the README's Arduino IDE setup); 4.0 changed the Bluetooth library.
+          V=$(arduino-cli core search esp32:esp32 --all --format json | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          plats = d.get('platforms', d) if isinstance(d, dict) else d
+          vs = set()
+          for p in plats:
+              if p.get('id') == 'esp32:esp32':
+                  vs |= set((p.get('releases') or {}).keys()) | {p.get('latest_version') or p.get('latest', '')}
+          good = [v for v in vs if v.startswith('3.') and all(x.isdigit() for x in v.split('.'))]
+          print(max(good, key=lambda v: [int(x) for x in v.split('.')]))")
+          echo "board package: esp32:esp32@$V"
+          for i in 1 2 3; do arduino-cli core install "esp32:esp32@$V" && break; sleep 20; done
           arduino-cli lib install "Adafruit Protomatter" "Adafruit LIS3DH"
 
       - name: Compile
