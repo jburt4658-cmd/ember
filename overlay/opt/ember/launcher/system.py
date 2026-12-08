@@ -967,6 +967,9 @@ class SystemMixin:
         if m and m.get("kind") == "motiontest":
             self.motion_test_action(a)
             return True
+        if m and m.get("kind") == "fwupdate":
+            self.motion_update_action(a)
+            return True
         if m and m.get("kind") == "storegame":
             self.store_action(a)
             return True
@@ -1136,6 +1139,8 @@ class SystemMixin:
             self.draw_update(s, m)
         elif kind == "motiontest":
             self.draw_motion_test(s, m)
+        elif kind == "fwupdate":
+            self.draw_motion_update(s, m)
         elif kind == "storegame":
             self.draw_store_modal(s, m)
         else:

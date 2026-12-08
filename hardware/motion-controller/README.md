@@ -18,7 +18,9 @@ anywhere else, the controller's own idle screen.
 1. Arduino IDE > Boards Manager: install **esp32** by Espressif (3.x).
 2. Library Manager: install **Adafruit Protomatter** and **Adafruit LIS3DH**
    (accept their dependencies, e.g. Adafruit GFX, Adafruit BusIO).
-3. Tools > Board: **Adafruit MatrixPortal ESP32-S3**; Tools > USB CDC On Boot: **Enabled**.
+3. Tools > Board: **Adafruit MatrixPortal ESP32-S3**; Tools > USB CDC On Boot: **Enabled**;
+   Tools > Partition Scheme: leave the default, **TinyUF2 8MB (2MB APP/3.7MB FATFS)**
+   (updates over Bluetooth need its two app slots: not a "No OTA" scheme).
 4. Plug the panel's ribbon cable and power into the Matrix Portal, connect USB-C,
    open `firmware/ember_motion/ember_motion.ino`, and Upload.
    (If uploading doesn't start: hold BOOT, press RESET, release BOOT.)
@@ -29,8 +31,20 @@ blinking dots: it's waiting for a console. It appears on the console as
 When a console connects, the panel shows a green tick. Serial Monitor (115200)
 shows whether the accelerometer was found and every gesture.
 
+## Updates over Bluetooth
+
+From firmware 0.6 you only flash by USB once: after that the console updates
+it. Changing the firmware in this folder on the main branch runs the **Publish
+motion controller firmware** workflow, which compiles it, signs it with the
+motion firmware key and publishes it (the `motion-firmware` release). Consoles
+then offer **Update firmware** for that controller in Settings > Motion
+controllers; it takes a minute or two over Bluetooth, the panel shows the
+progress, and the controller restarts with the new firmware. Firmware that
+isn't signed with the key is refused (see PROTOCOL.md, "Firmware updates").
+Remember to raise `FW_VERSION` when you change it.
+
 On the console: **Settings > Motion controllers** pairs it, and choosing a
-paired controller offers **Test** (a live view of its tilt and gestures, also
+paired controller offers **Update firmware** (when there's a newer one), **Test** (a live view of its tilt and gestures, also
 on its panel), **Identify** (it flashes) and **Forget**. It also says when
 the controller's firmware is older than the latest.
 

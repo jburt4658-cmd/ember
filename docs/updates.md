@@ -38,5 +38,12 @@ other system slot and restart into it; if it doesn't start, they go back.
 Needed for package, kernel and boot changes, and every so often to fold file
 updates into a build.
 
+## Motion controller firmware
+
+Changing `hardware/motion-controller/firmware/` on the main branch runs
+**Publish motion controller firmware**: it compiles and signs the firmware and
+consoles offer it to paired controllers (over Bluetooth, firmware 0.6+). See
+`hardware/motion-controller/README.md`.
+
 Consoles need build 39 or later for file updates (earlier builds only know
 full builds).

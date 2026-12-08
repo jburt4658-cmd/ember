@@ -6,6 +6,8 @@
 //
 // Arduino IDE setup:
 //   Boards Manager: "esp32" by Espressif (3.x). Board: "Adafruit MatrixPortal ESP32-S3".
+//   Tools > Partition Scheme: the default, "TinyUF2 8MB (2MB APP/3.7MB FATFS)":
+//   it has the two app slots that updates over Bluetooth need (firmware 0.6+).
 //   Libraries: "Adafruit Protomatter", "Adafruit LIS3DH" (installs Adafruit GFX and
 //   Adafruit BusIO with them). Bluetooth uses the ESP32 core's built-in BLE library.
 //   Tools > USB CDC On Boot: Enabled (for Serial messages).
@@ -16,9 +18,12 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLE2902.h>
+#include <Update.h>
+#include "mbedtls/sha256.h"
+#include "mbedtls/pk.h"
 
-#define FW_VERSION "0.5"
-#define PROTO 3
+#define FW_VERSION "0.6"
+#define PROTO 4
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -46,8 +51,15 @@ bool haveAccel = false;
 #define GESTURE_UUID "4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000"
 #define LEDS_UUID    "4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000"
 #define INFO_UUID    "4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000"
+#define OTA_UUID     "4e9a0006-7f21-4c5b-9e1d-6d2a8e1b0000"
 
-BLECharacteristic *motionChar, *gestureChar, *ledsChar, *infoChar;
+// Firmware updates must be signed with the EMBER motion firmware key
+// (ECDSA P-256 over the image's SHA-256); this is its public half
+// (overlay/etc/ember/motion-firmware.pub). Anything else is refused, so nobody
+// nearby can put their own firmware on a controller.
+const char FIRMWARE_PUBKEY[] = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQoNmpgBR/bVjr8h06hwzzytBhS+G\nuRIoMX+KMKlSjwKVUUSZLT8LHnaFpCiSQjYBBAZZgmWRDn0yze55OoNb6g==\n-----END PUBLIC KEY-----\n";
+
+BLECharacteristic *motionChar, *gestureChar, *ledsChar, *infoChar, *otaChar;
 volatile bool connected = false;
 volatile bool justConnected = false;   // set by Bluetooth, handled in loop()
 bool consoleDrew = false;               // the console has drawn: stop our idle animation
@@ -59,20 +71,21 @@ char deviceName[24] = "EMBER Motion";
 // LED commands arrive on the Bluetooth task (the other CPU core) while loop()
 // draws: drawing from both at once garbles the panel. So writes are queued
 // here and drawn by loop() only.
-struct LedPacket { uint16_t len; uint8_t data[250]; };
+struct LedPacket { uint8_t kind; uint16_t len; uint8_t data[250]; };   // kind: 0 LEDs, 1 update
 const int LED_QUEUE = 24;
 LedPacket ledQueue[LED_QUEUE];
 volatile int ledHead = 0, ledTail = 0;   // written by Bluetooth / by loop()
 portMUX_TYPE ledLock = portMUX_INITIALIZER_UNLOCKED;
 uint32_t ledDropped = 0;
 
-void queueLed(const uint8_t *d, size_t n) {
+void queueLed(const uint8_t *d, size_t n, uint8_t kind = 0) {
   if (n == 0 || n > sizeof(ledQueue[0].data)) return;
   portENTER_CRITICAL(&ledLock);
   int next = (ledHead + 1) % LED_QUEUE;
   if (next == ledTail) {
     ledDropped++;                        // loop() is behind: drop (the console sends whole frames again)
   } else {
+    ledQueue[ledHead].kind = kind;
     ledQueue[ledHead].len = n;
     memcpy(ledQueue[ledHead].data, d, n);
     ledHead = next;
@@ -97,6 +110,7 @@ class ServerEvents : public BLEServerCallbacks {
   void onDisconnect(BLEServer *s) override {
     connected = false;
     queueLed((const uint8_t *)"\x09", 1);   // back to our own screen (via loop())
+    queueLed((const uint8_t *)"\x04", 1, 1);  // and stop any update that was under way
     Serial.println("console disconnected: advertising again");
     BLEDevice::startAdvertising();
   }
@@ -180,10 +194,17 @@ class LedWrites : public BLECharacteristicCallbacks {
   }
 };
 
+class OtaWrites : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) override {
+    auto v = c->getValue();
+    queueLed((const uint8_t *)v.c_str(), v.length(), 1);   // written to flash by loop()
+  }
+};
+
 String infoJson() {
   return String("{\"name\":\"") + deviceName + "\",\"id\":\"" + shortId + "\",\"fw\":\"" + FW_VERSION +
          "\",\"w\":" + MATRIX_W + ",\"h\":" + MATRIX_H + ",\"accel\":\"" + (haveAccel ? "LIS3DH" : "none") +
-         "\",\"gyro\":false,\"proto\":" + PROTO + "}";
+         "\",\"gyro\":false,\"proto\":" + PROTO + ",\"ota\":1}";
 }
 
 void startBle() {
@@ -204,6 +225,10 @@ void startBle() {
   gestureChar->addDescriptor(new BLE2902());
   ledsChar = svc->createCharacteristic(LEDS_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   ledsChar->setCallbacks(new LedWrites());
+  otaChar = svc->createCharacteristic(OTA_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR |
+                                                BLECharacteristic::PROPERTY_NOTIFY);
+  otaChar->addDescriptor(new BLE2902());
+  otaChar->setCallbacks(new OtaWrites());
   infoChar = svc->createCharacteristic(INFO_UUID, BLECharacteristic::PROPERTY_READ);
   String info = infoJson();
   infoChar->setValue((uint8_t *)info.c_str(), info.length());
@@ -454,6 +479,152 @@ void drawIdle(uint32_t t) {
   matrix.show();
 }
 
+// --------------------------------------------------------------- updates ----
+// Firmware updates over Bluetooth (PROTOCOL.md, "Firmware updates"). The new
+// firmware goes into the other app slot while this one keeps running; only
+// once all of it has arrived, its SHA-256 matches and the signature checks out
+// does the controller switch to it and restart. Anything else: it stays as it is.
+bool otaActive = false;
+uint32_t otaSize = 0, otaGot = 0, otaAcked = 0, otaLastMs = 0, otaRebootAt = 0;
+int64_t otaAskedFor = -1;       // the offset we last asked the console to resend from (once per gap,
+uint32_t otaAskedMs = 0;        // or again after 300 ms if that resend went missing too)
+uint8_t otaHash[32], otaSig[80];
+size_t otaSigLen = 0;
+uint8_t otaResult = 0;          // shown on the panel: 0 none, 1 done, 2 failed
+uint32_t otaResultUntil = 0;
+mbedtls_sha256_context otaSha;
+
+enum OtaReply : uint8_t { OTA_BEGUN = 0x81, OTA_PROGRESS = 0x82, OTA_DONE = 0x83, OTA_RESEND = 0x84 };
+enum OtaError : uint8_t { OTA_OK = 0, OTA_BUSY = 1, OTA_NO_ROOM = 2, OTA_NO_SLOT = 3, OTA_BAD_HASH = 4,
+                          OTA_BAD_SIGNATURE = 5, OTA_FLASH = 6, OTA_BAD_REQUEST = 7, OTA_NOT_STARTED = 8,
+                          OTA_INCOMPLETE = 9, OTA_TIMEOUT = 10 };
+
+uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+void otaReply(uint8_t type, uint8_t status, uint32_t value) {
+  uint8_t p[6] = {type, status, (uint8_t)value, (uint8_t)(value >> 8), (uint8_t)(value >> 16), (uint8_t)(value >> 24)};
+  Serial.printf("update: %02x %d %u\n", type, status, (unsigned)value);
+  if (connected) {
+    otaChar->setValue(p, sizeof(p));
+    otaChar->notify();
+  }
+}
+
+void otaFail(uint8_t why) {
+  if (otaActive) Update.abort();
+  otaActive = false;
+  otaResult = 2;
+  otaResultUntil = millis() + 3000;
+  otaReply(OTA_DONE, why, otaGot);
+}
+
+bool signatureOk(const uint8_t *hash, const uint8_t *sig, size_t len) {
+  mbedtls_pk_context pk;
+  mbedtls_pk_init(&pk);
+  int r = mbedtls_pk_parse_public_key(&pk, (const unsigned char *)FIRMWARE_PUBKEY, sizeof(FIRMWARE_PUBKEY));
+  if (r == 0) r = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sig, len);
+  mbedtls_pk_free(&pk);
+  return r == 0;
+}
+
+void handleOta(const uint8_t *d, size_t n) {
+  if (n < 1) return;
+  otaLastMs = millis();
+  switch (d[0]) {
+    case 0x01: {  // begin: size (4), SHA-256 (32), signature length (1), signature (DER)
+      if (n < 38 || d[37] > sizeof(otaSig) || n < 38u + d[37]) { otaReply(OTA_BEGUN, OTA_BAD_REQUEST, 0); return; }
+      if (otaActive) Update.abort();   // a new start replaces an unfinished one
+      otaSize = le32(d + 1);
+      memcpy(otaHash, d + 5, 32);
+      otaSigLen = d[37];
+      memcpy(otaSig, d + 38, otaSigLen);
+      if (!Update.begin(otaSize, U_FLASH)) {
+        otaActive = false;
+        otaReply(OTA_BEGUN, Update.getError() == UPDATE_ERROR_SIZE ? OTA_NO_ROOM : OTA_NO_SLOT, Update.getError());
+        return;
+      }
+      mbedtls_sha256_init(&otaSha);
+      mbedtls_sha256_starts(&otaSha, 0);
+      otaActive = true;
+      otaGot = otaAcked = 0;
+      otaAskedFor = -1;
+      otaResult = 0;
+      otaReply(OTA_BEGUN, OTA_OK, otaSize);
+      break;
+    }
+    case 0x02: {  // data: offset (4), bytes
+      if (!otaActive) { otaReply(OTA_DONE, OTA_NOT_STARTED, 0); return; }
+      if (n < 6) return;
+      uint32_t off = le32(d + 1);
+      size_t len = n - 5;
+      if (off != otaGot) {                     // a write went missing: start again from here
+        if (off > otaGot && (otaAskedFor != otaGot || millis() - otaAskedMs > 300)) {
+          otaAskedFor = otaGot;
+          otaAskedMs = millis();
+          otaReply(OTA_RESEND, 0, otaGot);
+        }
+        return;                               // (off < otaGot: an old duplicate)
+      }
+      if (otaGot + len > otaSize) { otaFail(OTA_BAD_REQUEST); return; }
+      if (Update.write((uint8_t *)d + 5, len) != len) { otaFail(OTA_FLASH); return; }
+      mbedtls_sha256_update(&otaSha, d + 5, len);
+      otaGot += len;
+      if (otaGot - otaAcked >= 2048 || otaGot == otaSize) {
+        otaAcked = otaGot;
+        otaReply(OTA_PROGRESS, 0, otaGot);
+      }
+      break;
+    }
+    case 0x03: {  // end: check everything, then switch to the new firmware
+      if (!otaActive) { otaReply(OTA_DONE, OTA_NOT_STARTED, 0); return; }
+      if (otaGot != otaSize) { otaFail(OTA_INCOMPLETE); return; }
+      uint8_t hash[32];
+      mbedtls_sha256_finish(&otaSha, hash);
+      mbedtls_sha256_free(&otaSha);
+      if (memcmp(hash, otaHash, 32) != 0) { otaFail(OTA_BAD_HASH); return; }
+      if (!signatureOk(hash, otaSig, otaSigLen)) { otaFail(OTA_BAD_SIGNATURE); return; }
+      if (!Update.end(true)) { otaFail(OTA_FLASH); return; }
+      otaActive = false;
+      otaResult = 1;
+      otaResultUntil = millis() + 3000;
+      otaRebootAt = millis() + 1200;          // (time for the reply to go out)
+      otaReply(OTA_DONE, OTA_OK, otaSize);
+      break;
+    }
+    case 0x04:  // abort
+      if (otaActive) {
+        Update.abort();
+        otaActive = false;
+      }
+      break;
+  }
+}
+
+// Updating: a progress bar (and a tick or a cross at the end).
+void drawUpdate() {
+  matrix.fillScreen(0);
+  matrix.setTextWrap(false);
+  matrix.setTextSize(1);
+  if (otaResult == 1) {
+    drawConnected(0);
+    return;
+  }
+  if (otaResult == 2) {
+    uint16_t c = colour(230, 50, 40);
+    for (int w = -1; w <= 1; w++) {
+      matrix.drawLine(9 + w, 9, 22 + w, 22, c);
+      matrix.drawLine(22 + w, 9, 9 + w, 22, c);
+    }
+    return;
+  }
+  matrix.setTextColor(colour(200, 190, 180));
+  matrix.setCursor(7, 6);
+  matrix.print("UPD");
+  int w = otaSize ? (int)((uint64_t)otaGot * 28 / otaSize) : 0;
+  matrix.drawRect(1, 18, 30, 6, colour(90, 80, 70));
+  if (w > 0) matrix.fillRect(2, 19, w, 4, colour(255, 112, 40));
+}
+
 // ---------------------------------------------------------------- setup ----
 void setup() {
   Serial.begin(115200);
@@ -521,13 +692,15 @@ void drainLedQueue() {
     portENTER_CRITICAL(&ledLock);
     bool empty = ledTail == ledHead;
     if (!empty) {
+      p.kind = ledQueue[ledTail].kind;
       p.len = ledQueue[ledTail].len;
       memcpy(p.data, ledQueue[ledTail].data, p.len);
       ledTail = (ledTail + 1) % LED_QUEUE;
     }
     portEXIT_CRITICAL(&ledLock);
     if (empty) return;
-    handleLed(p.data, p.len);
+    if (p.kind == 1) handleOta(p.data, p.len);
+    else if (!otaActive) handleLed(p.data, p.len);      // (no drawing while updating)
   }
 }
 
@@ -552,7 +725,7 @@ void loop() {
     float az = e.acceleration.z / 9.80665f * G;
     detectGestures(ax, ay, az);
     if (usbStreaming) Serial.printf("M %d %d %d\n", (int)ax, (int)ay, (int)az);
-    if (connected) {
+    if (connected && !otaActive) {            // (no motion while updating: all the bandwidth for the update)
       uint8_t p[16] = {0};
       int16_t v[6] = {(int16_t)ax, (int16_t)ay, (int16_t)az, 0, 0, 0};
       p[0] = seq & 0xFF;
@@ -567,6 +740,18 @@ void loop() {
   }
   readUsb();
   drainLedQueue();
+  if (otaActive && now - otaLastMs > 15000) otaFail(OTA_TIMEOUT);   // the console went away
+  if (otaRebootAt && (int32_t)(now - otaRebootAt) > 0) ESP.restart();
+  if (otaActive || (int32_t)(otaResultUntil - now) > 0) {
+    if (now - lastIdle > 100) {
+      lastIdle = now;
+      drawUpdate();
+      matrix.show();
+    }
+    if (!otaActive) consoleDrew = false;      // afterwards: our own screen until the console draws
+    delay(1);
+    return;
+  }
   // Feedback: identify goes over anything for 2 s (then back to our own
   // screen until the console draws again); the connected tick shows only until
   // the console draws something.

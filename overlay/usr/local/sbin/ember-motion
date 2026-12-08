@@ -7,6 +7,9 @@
     ember-motion forget ADDRESS
     ember-motion status         JSON: paired and connected controllers
     ember-motion identify ADDR  make a connected controller flash (ADDR, or "usb")
+    ember-motion firmware       JSON: the latest controller firmware on the update server
+    ember-motion update ADDR    put the latest firmware on a connected controller, over
+                                Bluetooth ("PROGRESS n msg" lines, then DONE or ERROR)
 
 Bluetooth controllers connect only once paired (Settings > Motion controllers),
 so a console never takes over someone else's. A controller plugged in by USB
@@ -24,6 +27,14 @@ object per line (the EMBER SDK wraps this as game.motion):
   to the service:    {"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}    LED commands as hex
                                                     (see hardware/motion-controller/PROTOCOL.md)
                      {"t": "identify", "c": 1}  (or "address": ...)   make it flash
+                     {"t": "fw_update", "address": ..., "path": ..., "sha256": ..., "sig": ...}
+                         (ember-motion update uses this; replies fw_progress / fw_done)
+
+Firmware updates: the "motion-firmware" release (next to the system updates)
+has firmware.json and the firmware, signed with the motion firmware key
+(ECDSA P-256; public half /etc/ember/motion-firmware.pub). This checks the
+signature before sending anything, and the controller checks it again before
+installing (PROTOCOL.md, "Firmware updates").
 """
 import asyncio
 import glob
@@ -31,6 +42,7 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -40,6 +52,14 @@ MOTION = "4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000"
 GESTURE = "4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000"
 LEDS = "4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000"
 INFO = "4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000"
+OTA = "4e9a0006-7f21-4c5b-9e1d-6d2a8e1b0000"
+FW_PUBKEY = "/etc/ember/motion-firmware.pub"
+FW_DIR = "/run/ember-motion"
+OTA_ERRORS = {1: "the controller is busy", 2: "the firmware is too big for this controller",
+              3: "this controller can't take updates (flash its firmware from a PC once)",
+              4: "the firmware was damaged on the way", 5: "the firmware isn't signed by EMBER",
+              6: "the controller couldn't write it", 7: "the controller didn't understand the update",
+              8: "the update didn't start", 9: "the update stopped part way", 10: "the update timed out"}
 GESTURES = {1: "tap", 2: "double_tap", 3: "shake", 4: "flick_left", 5: "flick_right", 6: "flick_up", 7: "flick_down"}
 PORT = 47800
 STATE = ("/run/live/medium/state/motion" if os.path.isdir("/run/live/medium/state") else "/var/lib/ember-motion")
@@ -174,6 +194,7 @@ class BleController(Controller):
         self.client = client
         self.pending = None
         self.wake = asyncio.Event()
+        self.updating = False
 
     @staticmethod
     def packets(frame, batch):
@@ -210,8 +231,68 @@ class BleController(Controller):
                 return
 
     def leds(self, cmds):
+        if self.updating:
+            return                           # (the controller isn't drawing while it updates)
         self.pending = cmds                  # replaces any frame not sent yet
         self.wake.set()
+
+    async def update(self, data, sha, sig, report):
+        """Send new firmware (PROTOCOL.md, "Firmware updates"). Returns None
+        when the controller has it (it restarts into it), else what went wrong."""
+        replies = asyncio.Queue()
+        self.updating = True
+        self.pending = None
+        try:
+            await self.client.start_notify(OTA, lambda _h, d: replies.put_nowait(bytes(d)))
+
+            async def reply(timeout=15):
+                r = await asyncio.wait_for(replies.get(), timeout)
+                return r[0], r[1], struct.unpack("<I", r[2:6])[0]
+
+            await self.client.write_gatt_char(OTA, b"\x01" + struct.pack("<I", len(data)) + bytes.fromhex(sha)
+                                              + bytes([len(sig)]) + sig, response=True)
+            kind, status, _ = await reply()
+            if kind != 0x81 or status:
+                return OTA_ERRORS.get(status, f"the controller said no ({status})")
+            mtu = getattr(self.client, "mtu_size", 247) or 247
+            chunk = max(20, min(232, mtu - 3 - 5))
+            window = 4400                    # bytes in flight (the controller acknowledges every 2 KB)
+            sent = acked = quiet = 0
+            while acked < len(data):
+                while sent < len(data) and sent - acked < window:
+                    part = data[sent:sent + chunk]
+                    await self.client.write_gatt_char(OTA, b"\x02" + struct.pack("<I", sent) + part, response=False)
+                    sent += len(part)
+                try:
+                    kind, status, value = await reply(1.5)
+                except asyncio.TimeoutError:     # nothing back: send again from the last acknowledged point
+                    quiet += 1
+                    if quiet > 10:
+                        raise
+                    sent = acked
+                    continue
+                quiet = 0
+                if kind == 0x82:
+                    acked = value
+                    report(int(5 + 90 * acked / len(data)), "Sending the update")
+                elif kind == 0x84:           # a write went missing: carry on from there
+                    if value < sent:
+                        sent = acked = value
+                        await asyncio.sleep(0.05)     # (let what's already on its way arrive and be skipped)
+                elif kind == 0x83:
+                    return OTA_ERRORS.get(status, f"the update failed ({status})")
+            report(96, "Checking it")
+            await self.client.write_gatt_char(OTA, b"\x03", response=True)
+            while True:
+                kind, status, _ = await reply(30)
+                if kind == 0x83:
+                    return None if status == 0 else OTA_ERRORS.get(status, f"the update failed ({status})")
+        except asyncio.TimeoutError:
+            return "the controller stopped answering"
+        except Exception as e:
+            return f"Bluetooth: {e}"
+        finally:
+            self.updating = False
 
 
 class UsbController(Controller):
@@ -363,6 +444,36 @@ async def usb_loop(hub):
         await asyncio.sleep(2)
 
 
+async def fw_update(hub, writer, msg):
+    def tell(obj):
+        try:
+            writer.write((json.dumps(obj) + "\n").encode())
+        except Exception:
+            pass
+    ctrl = hub.find(address=msg.get("address"))
+    path = os.path.realpath(str(msg.get("path", "")))
+    if not isinstance(ctrl, BleController):
+        return tell({"t": "fw_done", "ok": False, "error": "it isn't connected by Bluetooth"})
+    if not ctrl.info.get("ota"):
+        return tell({"t": "fw_done", "ok": False, "error": OTA_ERRORS[3]})
+    if ctrl.updating:
+        return tell({"t": "fw_done", "ok": False, "error": OTA_ERRORS[1]})
+    if not path.startswith(FW_DIR + "/"):
+        return tell({"t": "fw_done", "ok": False, "error": "firmware must come from " + FW_DIR})
+    try:
+        data = open(path, "rb").read()
+        import hashlib
+        if hashlib.sha256(data).hexdigest() != msg.get("sha256"):
+            return tell({"t": "fw_done", "ok": False, "error": OTA_ERRORS[4]})
+        sig = bytes.fromhex(str(msg.get("sig", "")))
+    except (OSError, ValueError) as e:
+        return tell({"t": "fw_done", "ok": False, "error": str(e)})
+    print(f"updating {ctrl.name} ({len(data)} bytes)", flush=True)
+    err = await ctrl.update(data, msg["sha256"], sig, lambda pct, m: tell({"t": "fw_progress", "pct": pct, "msg": m}))
+    print(f"update of {ctrl.name}: {err or 'done'}", flush=True)
+    tell({"t": "fw_done", "ok": err is None, "error": err})
+
+
 async def serve():
     hub = Hub()
     hub.status()
@@ -386,6 +497,9 @@ async def serve():
                     if target:
                         target.leds([bytes([0x0B])])
                     writer.write((json.dumps({"t": "identified", "ok": bool(target)}) + "\n").encode())
+                    continue
+                if msg.get("t") == "fw_update":
+                    asyncio.create_task(fw_update(hub, writer, msg))
                     continue
                 if msg.get("t") == "leds" and ctrl:
                     cmds = []
@@ -445,6 +559,83 @@ async def scan(secs):
     out(sorted(res, key=lambda r: -(r["rssi"] or -999)))
 
 
+def firmware_url():
+    """Where controller firmware is: the "motion-firmware" release, next to the
+    system updates (update.conf's URL is .../releases/latest/download/)."""
+    url = ""
+    try:
+        for line in open("/etc/ember/update.conf"):
+            if line.startswith("URL="):
+                url = line[4:].strip().strip('"')
+    except OSError:
+        pass
+    if "/releases/latest/download/" not in url:
+        raise RuntimeError("no update server is set up for this build")
+    return url.replace("/releases/latest/download/", "/releases/download/motion-firmware/")
+
+
+def fetch(url, limit):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "EMBER-OS-updater"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise RuntimeError("download is too big")
+    return data
+
+
+def latest_firmware():
+    m = json.loads(fetch(firmware_url() + "firmware.json", 100_000))
+    if not (isinstance(m.get("version"), str) and isinstance(m.get("size"), int) and len(m.get("sha256", "")) == 64
+            and str(m.get("file", "")).replace(".", "").replace("-", "").isalnum()):
+        raise RuntimeError("firmware list is malformed")
+    return m
+
+
+def cmd_update(addr):
+    def progress(pct, msg):
+        print(f"PROGRESS {pct} {msg}", flush=True)
+    try:
+        progress(1, "Downloading the update")
+        m = latest_firmware()
+        data = fetch(firmware_url() + m["file"], 3_000_000)
+        import hashlib
+        import tempfile
+        if len(data) != m["size"] or hashlib.sha256(data).hexdigest() != m["sha256"]:
+            raise RuntimeError("the download was damaged")
+        os.makedirs(FW_DIR, exist_ok=True)
+        path = os.path.join(FW_DIR, "firmware.bin")
+        with open(path, "wb") as f:
+            f.write(data)
+        # Is it really EMBER's? (The controller checks this too.)
+        with tempfile.NamedTemporaryFile(dir=FW_DIR) as sigf:
+            sigf.write(bytes.fromhex(m["sig"]))
+            sigf.flush()
+            ok = subprocess.run(["openssl", "dgst", "-sha256", "-verify", FW_PUBKEY, "-signature", sigf.name, path],
+                                capture_output=True).returncode == 0
+        if not ok:
+            raise RuntimeError("the update isn't signed by EMBER")
+        progress(4, "Connecting")
+        with socket.create_connection(("127.0.0.1", PORT), timeout=10) as s:
+            s.settimeout(60)
+            s.sendall((json.dumps({"t": "fw_update", "address": addr, "path": path, "sha256": m["sha256"],
+                                   "sig": m["sig"]}) + "\n").encode())
+            for line in s.makefile():
+                r = json.loads(line)
+                if r.get("t") == "fw_progress":
+                    progress(r["pct"], r["msg"])
+                elif r.get("t") == "fw_done":
+                    if not r["ok"]:
+                        raise RuntimeError(r.get("error") or "the update failed")
+                    progress(100, f"Updated to {m['version']}: it restarts")
+                    print("DONE", flush=True)
+                    return
+        raise RuntimeError("the motion service stopped")
+    except Exception as e:
+        print(f"ERROR {str(e)[:200]}", flush=True)
+        sys.exit(1)
+
+
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else ""
@@ -480,6 +671,13 @@ def main():
         except (OSError, ValueError) as e:
             print(f"ERROR {e}")
             sys.exit(1)
+    elif cmd == "firmware":
+        try:
+            out(latest_firmware())
+        except Exception as e:
+            out({"error": str(e)[:200]})
+    elif cmd == "update" and len(a) == 2:
+        cmd_update(a[1].upper())
     elif cmd == "status":
         try:
             out(json.load(open(STATUS)))

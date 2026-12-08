@@ -1,8 +1,9 @@
 """EMBER launcher: Settings > Motion controllers.
 
 The list shows every paired controller (and one plugged in by USB) with its
-state, firmware and battery. Choosing one: Test (a live view of its tilt and
-gestures, mirrored on its panel), Identify (it flashes) and Forget.
+state, firmware and battery. Choosing one: Update firmware (over Bluetooth,
+when there's a newer one), Test (a live view of its tilt and gestures,
+mirrored on its panel), Identify (it flashes) and Forget.
 """
 import json
 import math
@@ -19,7 +20,7 @@ EMBER = (255, 112, 40)
 EMBER_HOT = (255, 170, 60)
 PANEL = (34, 31, 31)
 PANEL_HI = (52, 47, 46)
-LATEST_FW = "0.5"
+LATEST_FW = "0.6"            # until the update server has said (ember-motion firmware)
 GESTURE_NAMES = {"tap": "Tap", "double_tap": "Double tap", "shake": "Shake", "flick_left": "Flick left",
                  "flick_right": "Flick right", "flick_up": "Flick up", "flick_down": "Flick down"}
 
@@ -35,13 +36,13 @@ def older(fw, than):
         return False
 
 
-def describe(c):
+def describe(c, latest):
     """The detail line for a connected controller."""
     bits = ["connected by USB" if c.get("link") == "usb" else "connected"]
     if c.get("battery") is not None:
         bits.append(f"battery {c['battery']}%")
     fw = c.get("fw") or ""
-    if not fw or older(fw, LATEST_FW):
+    if not fw or older(fw, latest):
         bits.append("firmware update available")
     return "  ·  ".join(bits)
 
@@ -54,18 +55,41 @@ class MotionUiMixin:
         except (OSError, ValueError, subprocess.SubprocessError):
             return {}
 
+    def latest_motion_fw(self):
+        """The newest controller firmware the update server has (asked in the
+        background every half hour; the built-in guess until then)."""
+        got = getattr(self, "_motion_fw", None)
+        if not got or time.monotonic() - got[0] > 1800:
+            self._motion_fw = (time.monotonic(), got[1] if got else {})
+
+            def done(rc, lines):
+                for ln in lines:
+                    if ln.startswith("{"):
+                        try:
+                            info = json.loads(ln)
+                        except ValueError:
+                            continue
+                        if info.get("version"):
+                            self._motion_fw = (time.monotonic(), info)
+                            if self.modal and self.modal.get("kind") == "list" and \
+                                    self.modal.get("title") == "Motion controllers":
+                                self.open_motion(self.modal.get("sel", 0))     # show what's new
+            self.run_task(sudo("/usr/local/sbin/ember-motion", "firmware"), on_done=done)
+        return self._motion_fw[1].get("version") or LATEST_FW
+
     # ------------------------------------------------------------ the list ----
     def open_motion(self, sel=0):
+        latest = self.latest_motion_fw()
         st = self.motion_status()
         live = {c.get("address"): c for c in st.get("connected", [])}
         items = [("Find motion controllers", "__scan__", "")]
         for c in st.get("connected", []):
             if c.get("link") == "usb":
-                items.append((c.get("name", "EMBER Motion"), ("ctrl", c, None), describe(c)))
+                items.append((c.get("name", "EMBER Motion"), ("ctrl", c, None), describe(c, latest)))
         for k in st.get("paired", []):
             c = live.get(k["address"])
             items.append((c.get("name") if c else (k.get("name") or "EMBER Motion"), ("ctrl", c, k),
-                          describe(c) if c else "not connected: turn it on"))
+                          describe(c, latest) if c else "not connected: turn it on"))
 
         def pick(v):
             if v == "__scan__":
@@ -83,7 +107,10 @@ class MotionUiMixin:
     def open_motion_controller(self, live, paired):
         """One controller: what it is and what you can do with it."""
         name = (live or {}).get("name") or (paired or {}).get("name") or "EMBER Motion"
+        latest = self.latest_motion_fw()
         items = []
+        if live and older(live.get("fw") or "0.4", latest):
+            items.append(("Update firmware", "update", f"{live.get('fw') or 'old'}  →  {latest}"))
         if live:
             items.append(("Test", "test", "Tilt, shake and flick it to see it working"))
             items.append(("Identify", "identify", "Its panel flashes"))
@@ -92,14 +119,16 @@ class MotionUiMixin:
         lines = []
         if live:
             fw = live.get("fw") or "0.4 or earlier"
-            lines.append(f"Firmware {fw}" + ("" if live.get("fw") and not older(live["fw"], LATEST_FW)
-                                              else f"  ·  {LATEST_FW} is available (flash it from a PC)"))
+            lines.append(f"Firmware {fw}" + ("  (the latest)" if live.get("fw") and not older(live["fw"], latest)
+                                              else f"  ·  {latest} is available"))
         else:
             lines.append("Not connected. Turn it on: it connects by itself in a few seconds.")
         address = (live or paired or {}).get("address", "")
 
         def pick(v):
-            if v == "test":
+            if v == "update":
+                self.start_motion_update(live, name, latest)
+            elif v == "test":
                 self.open_motion_test(live)
             elif v == "identify":
                 self.identify_motion(address if live.get("link") != "usb" else "usb")
@@ -114,6 +143,77 @@ class MotionUiMixin:
         def done(rc, lines):
             self.show_toast("Look for the flashing panel" if rc == 0 else "It isn't connected")
         self.run_task(sudo("/usr/local/sbin/ember-motion", "identify", address), on_done=done)
+
+    # ----------------------------------------------------- firmware updates ----
+    def start_motion_update(self, live, name, latest):
+        back = lambda: self.open_motion()     # noqa: E731
+        if live.get("link") == "usb":
+            self.modal = {"title": "Update it from a PC", "options": [("OK", back)], "sel": 0, "wide": True,
+                          "lines": ["Controllers plugged in by USB are updated with Arduino IDE",
+                                    "(hardware/motion-controller/README.md). Over Bluetooth, the",
+                                    "console can update it for you."]}
+            return
+        if not live.get("ota"):
+            self.modal = {"title": "Update it from a PC once", "options": [("OK", back)], "sel": 0, "wide": True,
+                          "lines": [f"Firmware {live.get('fw') or '0.4'} can't take updates over Bluetooth yet.",
+                                    f"Flash {latest} from a PC with Arduino IDE once: after that, this",
+                                    "console keeps it up to date over Bluetooth."]}
+            return
+        self.modal = {"kind": "fwupdate", "name": name, "latest": latest, "state": "working", "pct": 0,
+                      "step": "Starting", "error": ""}
+        m = self.modal
+
+        def on_line(line):
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                try:
+                    m["pct"] = int(parts[1])
+                except ValueError:
+                    pass
+                m["step"] = parts[2] if len(parts) > 2 else ""
+
+        def on_done(rc, lines):
+            if rc == 0 and "DONE" in lines:
+                m.update(state="done", pct=100)
+            else:
+                err = next((ln[6:] for ln in lines if ln.startswith("ERROR ")), "The update stopped.")
+                m.update(state="failed", error=err)
+        self.run_task(sudo("/usr/local/sbin/ember-motion", "update", live["address"]), on_line, on_done)
+
+    def motion_update_action(self, a):
+        m = self.modal
+        if m["state"] == "working":
+            return              # (it carries on by itself; the controller keeps its old firmware if it stops)
+        if a in ("a", "b", "start"):
+            self.open_motion()
+
+    def draw_motion_update(self, s, m):
+        r = self.modal_frame(s, 760, 380, f"Updating {m['name']}", outside=None if m["state"] == "working" else "b")
+        x, y = r.left + 36, r.top + 90
+        if m["state"] == "working":
+            self.text(s, f"Firmware {m['latest']}", (x, y), 28, TEXT, "Bold")
+            self.text(s, "Keep it close to the console and switched on.", (x, y + 44), 18, TEXT_DIM, "Medium")
+            self.text(s, "Its panel shows the progress too.", (x, y + 70), 18, TEXT_DIM, "Medium")
+            bar = pygame.Rect(x, y + 124, r.width - 72, 12)
+            pygame.draw.rect(s, PANEL_HI, bar, border_radius=6)
+            fill = bar.copy()
+            fill.width = max(12, int(bar.width * m["pct"] / 100))
+            pygame.draw.rect(s, EMBER, fill, border_radius=6)
+            self.text(s, f"{m['step']}  ·  {m['pct']}%", (x, y + 150), 18, TEXT_DIM, "SemiBold")
+        elif m["state"] == "done":
+            self.text(s, "Updated", (x, y), 28, TEXT, "Bold")
+            self.text(s, f"It's restarting with firmware {m['latest']} and reconnects by itself.", (x, y + 44), 18,
+                      TEXT_DIM, "Medium")
+        else:
+            self.text(s, "Update didn't finish", (x, y), 28, TEXT, "Bold")
+            for i, ln in enumerate(self.wrap_lines(m["error"][:1].upper() + m["error"][1:] + ".", 18, r.width - 80, 3)):
+                self.text(s, ln, (x, y + 46 + i * 26), 18, TEXT_DIM, "Medium")
+            self.text(s, "It still has its old firmware and works as before.", (x, y + 140), 18, TEXT_FAINT, "Medium")
+        if m["state"] != "working":
+            b = pygame.Rect(x - 6, r.bottom - 86, r.width - 60, 50)
+            self.hit(b)
+            pygame.draw.rect(s, EMBER, b, border_radius=12)
+            self.text(s, "OK", (b.left + 20, b.centery), 20, (25, 20, 18), "Bold", "midleft")
 
     # ------------------------------------------------------------- pairing ----
     def scan_motion(self):

@@ -1,0 +1,95 @@
+name: Publish motion controller firmware
+
+# Compiles hardware/motion-controller/firmware for the Matrix Portal S3, signs it
+# with the motion firmware key and publishes it as the "motion-firmware"
+# release. Consoles offer it to paired controllers (Settings > Motion
+# controllers) and send it over Bluetooth; controllers only install firmware
+# signed with this key.
+#
+# Runs when the firmware changes on the default branch, or from the Actions tab.
+# Needs MOTION_FIRMWARE_KEY in the "signing" environment: the private key whose
+# public half is overlay/etc/ember/motion-firmware.pub (and built into the
+# firmware). See docs/security.md.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "hardware/motion-controller/firmware/**"
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    environment: signing
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FQBN: esp32:esp32:adafruit_matrixportal_esp32s3:PartitionScheme=tinyuf2,CDCOnBoot=cdc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arduino tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=$HOME/bin sh
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/bin:$PATH"
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          for i in 1 2 3; do arduino-cli core update-index && arduino-cli core install esp32:esp32 && break; sleep 20; done
+          arduino-cli lib install "Adafruit Protomatter" "Adafruit LIS3DH"
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --output-dir out hardware/motion-controller/firmware/ember_motion
+          ls -l out
+
+      - name: Add signing key
+        env:
+          KEY: ${{ secrets.MOTION_FIRMWARE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the MOTION_FIRMWARE_KEY secret to the signing environment first (docs/security.md)"; exit 1; fi
+          mkdir -p keys
+          printf '%s\n' "$KEY" > keys/motion-firmware.key
+          chmod 600 keys/motion-firmware.key
+          diff <(openssl ec -in keys/motion-firmware.key -pubout 2>/dev/null) overlay/etc/ember/motion-firmware.pub \
+            || { echo "::error::MOTION_FIRMWARE_KEY doesn't match overlay/etc/ember/motion-firmware.pub"; exit 1; }
+          # The firmware must have the same public key built in.
+          python3 - <<'EOF'
+          import re
+          src = open("hardware/motion-controller/firmware/ember_motion/ember_motion.ino").read()
+          built_in = re.search(r'FIRMWARE_PUBKEY\[\] = "(.*?)";', src).group(1).replace("\\n", "\n")
+          assert built_in == open("overlay/etc/ember/motion-firmware.pub").read(), "firmware's FIRMWARE_PUBKEY isn't motion-firmware.pub"
+          EOF
+
+      - name: Sign
+        run: |
+          BIN=out/ember_motion.ino.bin
+          VERSION=$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' hardware/motion-controller/firmware/ember_motion/ember_motion.ino)
+          cp "$BIN" "out/ember-motion-$VERSION.bin"
+          openssl dgst -sha256 -sign keys/motion-firmware.key -out out/sig.der "$BIN"
+          rm -f keys/motion-firmware.key
+          python3 - "$BIN" "$VERSION" <<'EOF'
+          import hashlib, json, sys
+          data = open(sys.argv[1], "rb").read()
+          if len(data) > 2 * 1024 * 1024:
+              sys.exit("firmware is bigger than an app slot (2 MB)")
+          json.dump({"version": sys.argv[2], "file": f"ember-motion-{sys.argv[2]}.bin", "size": len(data),
+                     "sha256": hashlib.sha256(data).hexdigest(), "sig": open("out/sig.der", "rb").read().hex(),
+                     "board": "adafruit_matrixportal_esp32s3"}, open("out/firmware.json", "w"), indent=1)
+          EOF
+          cat out/firmware.json
+          openssl dgst -sha256 -verify overlay/etc/ember/motion-firmware.pub -signature out/sig.der "$BIN"
+
+      - name: Publish
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('out/firmware.json'))['version'])")
+          gh release view motion-firmware >/dev/null 2>&1 || gh release create motion-firmware --title "EMBER Motion Controller firmware" \
+            --notes "Firmware for EMBER Motion Controllers. Consoles install it over Bluetooth (Settings > Motion controllers). To flash one by USB instead, use Arduino IDE (hardware/motion-controller/README.md)." --latest=false
+          # The firmware first, then the list that points at it.
+          gh release upload motion-firmware "out/ember-motion-$VERSION.bin" --clobber
+          gh release upload motion-firmware out/firmware.json --clobber
+          echo "### EMBER Motion firmware $VERSION published" >> "$GITHUB_STEP_SUMMARY"

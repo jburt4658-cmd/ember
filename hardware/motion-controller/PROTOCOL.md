@@ -15,6 +15,7 @@ little-endian unless noted.
 | Gesture | `4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | one byte per gesture |
 | LEDs | `4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000` | write, write without response | drawing commands |
 | Info | `4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000` | read | JSON: matrix size, sensors, firmware version |
+| Update | `4e9a0006-7f21-4c5b-9e1d-6d2a8e1b0000` | write, write without response, notify | firmware updates (firmware 0.6+) |
 
 ## Motion (notify, 16 bytes)
 
@@ -76,7 +77,46 @@ JSON, for example:
 ```
 
 `proto`: 1 (firmware 0.1), 2 (0x08 batch, firmware 0.2+), 3 (0x0B identify,
-unique names, firmware 0.5+).
+unique names, firmware 0.5+), 4 (firmware updates, firmware 0.6+; also
+`"ota": 1`).
+
+## Firmware updates (Update characteristic, firmware 0.6+)
+
+The new firmware goes into the controller's other app slot while the current
+one keeps running. Only when all of it has arrived, its SHA-256 matches and
+its **signature** checks out does the controller switch to it and restart.
+The signature is ECDSA P-256 over the image's SHA-256 (DER), made with the
+EMBER motion firmware key; the public half is built into the firmware
+(`overlay/etc/ember/motion-firmware.pub`). Anything else is refused and the
+controller carries on with its old firmware.
+
+Writes to the controller (multi-byte numbers little-endian):
+
+| Command | Data | |
+|---|---|---|
+| 0x01 begin | size (uint32), SHA-256 (32 bytes), signature length (uint8), signature | starts (or restarts) an update |
+| 0x02 data | offset (uint32), bytes | the next part of the image (write without response) |
+| 0x03 end | (none) | check it and switch to it |
+| 0x04 abort | (none) | forget it |
+
+Notifications from the controller, 6 bytes: type, status, value (uint32):
+
+| Type | Meaning |
+|---|---|
+| 0x81 begun | status 0: ready (value = size); else an error below |
+| 0x82 progress | value = bytes written so far (every 2 KB and at the end) |
+| 0x83 done | status 0: installed, restarting in about a second; else an error |
+| 0x84 resend | a write went missing: carry on from offset `value` |
+
+Errors: 1 busy, 2 too big, 3 no app slot (a partition scheme without OTA),
+4 SHA-256 doesn't match, 5 signature not valid, 6 flash write failed, 7 bad
+request, 8 not started, 9 incomplete, 10 timed out (15 s without a write).
+
+Flow control: keep at most about 4 KB unacknowledged (the controller queues 24
+writes) and wait for progress notifications; on 0x84 go back to that offset.
+If nothing comes back for a second or so, resend from the last acknowledged
+offset. The controller pauses motion notifications and drawing while updating
+and shows a progress bar on its panel.
 
 ## What the panel shows by itself
 
