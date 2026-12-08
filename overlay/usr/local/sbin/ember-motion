@@ -180,7 +180,7 @@ class Controller:
         return {"c": self.slot, "name": self.name, "address": self.address, "link": self.link,
                 "w": self.info.get("w", 32), "h": self.info.get("h", 32), "gyro": bool(self.info.get("gyro")),
                 "id": self.info.get("id", ""), "fw": self.info.get("fw", ""), "proto": int(self.info.get("proto", 1)),
-                "battery": self.battery}
+                "ota": bool(self.info.get("ota")), "battery": self.battery}
 
 
 class BleController(Controller):

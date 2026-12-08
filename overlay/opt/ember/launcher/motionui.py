@@ -153,7 +153,7 @@ class MotionUiMixin:
                                     "(hardware/motion-controller/README.md). Over Bluetooth, the",
                                     "console can update it for you."]}
             return
-        if not live.get("ota"):
+        if not (live.get("ota") or int(live.get("proto") or 1) >= 4):     # (firmware 0.6+)
             self.modal = {"title": "Update it from a PC once", "options": [("OK", back)], "sel": 0, "wide": True,
                           "lines": [(f"Firmware {live['fw']} can't take updates over Bluetooth yet." if live.get("fw")
                                      else "The console couldn't read this controller's firmware version."),
