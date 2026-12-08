@@ -118,7 +118,7 @@ class MotionUiMixin:
             items.append(("Forget", "forget", "It won't connect again until you pair it"))
         lines = []
         if live:
-            fw = live.get("fw") or "0.4 or earlier"
+            fw = live.get("fw") or "unknown (turn it off and on again)"
             lines.append(f"Firmware {fw}" + ("  (the latest)" if live.get("fw") and not older(live["fw"], latest)
                                               else f"  ·  {latest} is available"))
         else:
@@ -155,7 +155,8 @@ class MotionUiMixin:
             return
         if not live.get("ota"):
             self.modal = {"title": "Update it from a PC once", "options": [("OK", back)], "sel": 0, "wide": True,
-                          "lines": [f"Firmware {live.get('fw') or '0.4'} can't take updates over Bluetooth yet.",
+                          "lines": [(f"Firmware {live['fw']} can't take updates over Bluetooth yet." if live.get("fw")
+                                     else "The console couldn't read this controller's firmware version."),
                                     f"Flash {latest} from a PC with Arduino IDE once: after that, this",
                                     "console keeps it up to date over Bluetooth."]}
             return

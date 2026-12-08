@@ -320,6 +320,7 @@ async def ble_loop(hub):
     # power and can disturb Wi-Fi on shared radios: look less often the longer
     # it's been away (4 s, doubling up to 30 s; at once after it was connected).
     wait = {}               # address -> (next try, delay)
+    refreshed = set()       # controllers whose remembered layout we've thrown away once
 
     async def connect(addr):
         busy.add(addr)
@@ -336,8 +337,18 @@ async def ble_loop(hub):
             await client.connect(timeout=12)
             try:
                 info = json.loads(bytes(await client.read_gatt_char(INFO)).decode())
-            except Exception:
+                refreshed.discard(addr)
+            except Exception as e:
                 info = {}
+                if addr not in refreshed:
+                    # Usually BlueZ remembering the layout of the old firmware
+                    # (new firmware moves things): forget it and connect afresh.
+                    refreshed.add(addr)
+                    print(f"{addr}: couldn't read its info ({e}): refreshing what Bluetooth remembers", flush=True)
+                    await client.disconnect()
+                    client = None
+                    subprocess.run(["bluetoothctl", "remove", addr], capture_output=True, timeout=10)
+                    return
             ctrl = BleController(addr, info, client)
 
             def on_motion(_h, data):
