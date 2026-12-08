@@ -254,9 +254,22 @@ class BleController(Controller):
             kind, status, _ = await reply()
             if kind != 0x81 or status:
                 return OTA_ERRORS.get(status, f"the controller said no ({status})")
-            mtu = getattr(self.client, "mtu_size", 247) or 247
-            chunk = max(20, min(232, mtu - 3 - 5))
-            window = 4400                    # bytes in flight (the controller acknowledges every 2 KB)
+            # bleak on BlueZ reports the minimum MTU (23) until asked for the real one.
+            try:
+                await self.client._backend._acquire_mtu()
+            except Exception:
+                pass
+            mtu = getattr(self.client, "mtu_size", 23) or 23
+            most = mtu - 3                   # bytes one write can carry
+            try:                             # (BlueZ 5.62+ tells bleak this directly)
+                most = max(most, self.client.services.get_characteristic(OTA).max_write_without_response_size)
+            except Exception:
+                pass
+            chunk = max(20, min(232, most - 5))
+            # In flight: up to ~4 KB but no more than 16 writes (the controller
+            # queues 24), and always over 2 KB, since it acknowledges every 2 KB.
+            window = max(2400, min(4400, 16 * chunk))
+            print(f"{self.name}: update: MTU {mtu}, {chunk}-byte writes, {window} bytes in flight", flush=True)
             sent = acked = quiet = 0
             while acked < len(data):
                 while sent < len(data) and sent - acked < window:
@@ -288,11 +301,19 @@ class BleController(Controller):
                 if kind == 0x83:
                     return None if status == 0 else OTA_ERRORS.get(status, f"the update failed ({status})")
         except asyncio.TimeoutError:
+            await self.abort_update()
             return "the controller stopped answering"
         except Exception as e:
+            await self.abort_update()
             return f"Bluetooth: {e}"
         finally:
             self.updating = False
+
+    async def abort_update(self):
+        try:                                 # (so it doesn't wait 15 s to give up)
+            await self.client.write_gatt_char(OTA, b"\x04", response=False)
+        except Exception:
+            pass
 
 
 class UsbController(Controller):
