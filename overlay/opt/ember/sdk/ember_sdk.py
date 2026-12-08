@@ -242,9 +242,10 @@ class _MotionHub:
             if t == "m":
                 self._accel[c], self._gyro[c] = m["a"], m.get("g", [0, 0, 0])
                 # Tilt: an average over about the last 50 ms (samples come
-                # ~100 a second), so it's steady without feeling slow.
+                # ~50 a second; 100 from firmware before 0.7), so it's steady
+                # without feeling slow.
                 old = self._smooth.get(c)
-                self._smooth[c] = m["a"] if old is None else [o + (n - o) * 0.35 for o, n in zip(old, m["a"])]
+                self._smooth[c] = m["a"] if old is None else [o + (n - o) * 0.5 for o, n in zip(old, m["a"])]
             elif t == "gesture":
                 q = self._gest.setdefault(c, [])
                 q.append(m["g"])

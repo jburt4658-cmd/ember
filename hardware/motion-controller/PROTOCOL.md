@@ -11,7 +11,7 @@ little-endian unless noted.
 
 | Characteristic | UUID | Properties | What it carries |
 |---|---|---|---|
-| Motion | `4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | motion samples, ~100 per second |
+| Motion | `4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | motion samples, ~50 per second (100 before firmware 0.7) |
 | Gesture | `4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000` | notify | one byte per gesture |
 | LEDs | `4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000` | write, write without response | drawing commands |
 | Info | `4e9a0005-7f21-4c5b-9e1d-6d2a8e1b0000` | read | JSON: matrix size, sensors, firmware version |
@@ -61,7 +61,9 @@ draw into a back buffer; **0x06 show** puts it on the matrix (no flicker).
 | 0x0B identify | (none) | flash white with the controller's code for 2 seconds, then its own screen until the console draws again (firmware 0.5+) |
 | 0x08 batch | length, command, length, command, ... | several commands in one write (firmware 0.2+, `"proto": 2` in Info): send a whole frame at once |
 
-Send at most one frame per connection interval: Bluetooth can't carry many
+The controller leaves the connection timing to the console (it doesn't ask
+for a short interval) and keeps its traffic low, so it shares the radio well
+with gamepads connected to the same console. Send at most one frame per connection interval: Bluetooth can't carry many
 separate writes a second, so batch each frame (0x08) and drop frames rather
 than queue them.
 

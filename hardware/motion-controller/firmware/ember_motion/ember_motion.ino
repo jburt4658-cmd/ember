@@ -22,7 +22,7 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/pk.h"
 
-#define FW_VERSION "0.6"
+#define FW_VERSION "0.7"
 #define PROTO 4
 #define MATRIX_W 32
 #define MATRIX_H 32
@@ -237,8 +237,9 @@ void startBle() {
   BLEAdvertising *adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
-  adv->setMinPreferred(0x06);           // ask for a short connection interval: less lag
-  adv->setMaxPreferred(0x12);
+  // Leave the console's own connection timing (30-50 ms) alone: asking for a
+  // very short one (as 0.5-0.6 did) took so much of the radio's time that a
+  // gamepad connecting afterwards could stop responding.
   BLEDevice::startAdvertising();
 }
 
@@ -644,6 +645,7 @@ void setup() {
 
 // ----------------------------------------------------------------- loop ----
 uint16_t seq = 0;
+uint8_t seq_sample = 0;
 uint32_t lastSample = 0, lastIdle = 0;
 bool identifyShown = false;           // identify drew over the console's picture
 char usbLine[600];
@@ -725,7 +727,9 @@ void loop() {
     float az = e.acceleration.z / 9.80665f * G;
     detectGestures(ax, ay, az);
     if (usbStreaming) Serial.printf("M %d %d %d\n", (int)ax, (int)ay, (int)az);
-    if (connected && !otaActive) {            // (no motion while updating: all the bandwidth for the update)
+    // Motion goes out 50 times a second (every other sample: gestures still use
+    // all 100). Less airtime, so gamepads on the same console get theirs.
+    if (connected && !otaActive && (seq_sample++ & 1) == 0) {   // (none while updating)
       uint8_t p[16] = {0};
       int16_t v[6] = {(int16_t)ax, (int16_t)ay, (int16_t)az, 0, 0, 0};
       p[0] = seq & 0xFF;
