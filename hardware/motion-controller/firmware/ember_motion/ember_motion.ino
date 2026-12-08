@@ -22,8 +22,8 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/pk.h"
 
-#define FW_VERSION "0.7"
-#define PROTO 4
+#define FW_VERSION "0.8"
+#define PROTO 5
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -305,7 +305,7 @@ void detectGestures(float ax, float ay, float az) {
     joltCount++;
     if (recentJolts(now, 700) >= 3) {
       pendingFlick = 0;
-      if (now - lastShakeMs > 1000) {     // one shake a second at most, however long it goes on
+      if ((int32_t)(now - lastShakeMs) > 1000) {     // one shake a second at most, however long it goes on
         lastShakeMs = now;
         sendGesture(G_SHAKE);
       }
@@ -315,7 +315,7 @@ void detectGestures(float ax, float ay, float az) {
     if (mag > joltPeak) { joltPeak = mag; joltDx = dx; joltDz = dz; }
     if (mag < JOLT_END) {
       inJolt = false;
-      if (!pendingFlick && recentJolts(now, 700) == 1 && now - lastGestureMs > 350 && now - lastShakeMs > 700) {
+      if (!pendingFlick && recentJolts(now, 700) == 1 && (int32_t)(now - lastGestureMs) > 350 && (int32_t)(now - lastShakeMs) > 700) {
         // The first jolt: a flick in its direction, unless a shake follows.
         if (fabsf(joltDx) > fabsf(joltDz)) pendingFlick = joltDx > 0 ? G_FLICK_RIGHT : G_FLICK_LEFT;
         else pendingFlick = joltDz > 0 ? G_FLICK_UP : G_FLICK_DOWN;
@@ -331,7 +331,7 @@ void detectGestures(float ax, float ay, float az) {
 
   // Taps: the LIS3DH detects single and double clicks itself.
   uint8_t click = lis.getClick();
-  if ((click & 0x30) && now - lastGestureMs > 250) {
+  if ((click & 0x30) && (int32_t)(now - lastGestureMs) > 250) {
     pendingFlick = 0;                   // a tap jolts too: it isn't a flick
     sendGesture((click & 0x20) ? G_DOUBLE_TAP : G_TAP);
   }
@@ -744,7 +744,10 @@ void loop() {
   }
   readUsb();
   drainLedQueue();
-  if (otaActive && now - otaLastMs > 15000) otaFail(OTA_TIMEOUT);   // the console went away
+  // (millis() now, not `now`: otaLastMs was set while handling the queue
+  // above, after `now`, and now - otaLastMs would wrap round to ~49 days:
+  // firmware 0.6-0.7 gave up on every update this way.)
+  if (otaActive && (int32_t)(millis() - otaLastMs) > 15000) otaFail(OTA_TIMEOUT);   // the console went away
   if (otaRebootAt && (int32_t)(now - otaRebootAt) > 0) ESP.restart();
   if (otaActive || (int32_t)(otaResultUntil - now) > 0) {
     if (now - lastIdle > 100) {

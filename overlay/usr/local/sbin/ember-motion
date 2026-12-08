@@ -486,7 +486,7 @@ async def fw_update(hub, writer, msg):
     path = os.path.realpath(str(msg.get("path", "")))
     if not isinstance(ctrl, BleController):
         return tell({"t": "fw_done", "ok": False, "error": "it isn't connected by Bluetooth"})
-    if not ctrl.info.get("ota"):
+    if not ctrl.info.get("ota") or int(ctrl.info.get("proto", 1)) < 5:    # (0.6-0.7: always time out)
         return tell({"t": "fw_done", "ok": False, "error": OTA_ERRORS[3]})
     if ctrl.updating:
         return tell({"t": "fw_done", "ok": False, "error": OTA_ERRORS[1]})

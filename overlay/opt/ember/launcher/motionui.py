@@ -20,7 +20,7 @@ EMBER = (255, 112, 40)
 EMBER_HOT = (255, 170, 60)
 PANEL = (34, 31, 31)
 PANEL_HI = (52, 47, 46)
-LATEST_FW = "0.7"            # until the update server has said (ember-motion firmware)
+LATEST_FW = "0.8"            # until the update server has said (ember-motion firmware)
 GESTURE_NAMES = {"tap": "Tap", "double_tap": "Double tap", "shake": "Shake", "flick_left": "Flick left",
                  "flick_right": "Flick right", "flick_up": "Flick up", "flick_down": "Flick down"}
 
@@ -153,9 +153,9 @@ class MotionUiMixin:
                                     "(hardware/motion-controller/README.md). Over Bluetooth, the",
                                     "console can update it for you."]}
             return
-        if not (live.get("ota") or int(live.get("proto") or 1) >= 4):     # (firmware 0.6+)
+        if int(live.get("proto") or 1) < 5:      # (0.8+: 0.6-0.7 have updates, but they always time out)
             self.modal = {"title": "Update it from a PC once", "options": [("OK", back)], "sel": 0, "wide": True,
-                          "lines": [(f"Firmware {live['fw']} can't take updates over Bluetooth yet." if live.get("fw")
+                          "lines": [(f"Firmware {live['fw']} can't take updates over Bluetooth." if live.get("fw")
                                      else "The console couldn't read this controller's firmware version."),
                                     f"Flash {latest} from a PC with Arduino IDE once: after that, this",
                                     "console keeps it up to date over Bluetooth."]}

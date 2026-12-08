@@ -79,8 +79,8 @@ JSON, for example:
 ```
 
 `proto`: 1 (firmware 0.1), 2 (0x08 batch, firmware 0.2+), 3 (0x0B identify,
-unique names, firmware 0.5+), 4 (firmware updates, firmware 0.6+; also
-`"ota": 1`).
+unique names, firmware 0.5+), 4 (firmware updates, firmware 0.6-0.7: their updates always time out, a
+bug), 5 (firmware 0.8+: working firmware updates, `"ota": 1`).
 
 ## Firmware updates (Update characteristic, firmware 0.6+)
 
