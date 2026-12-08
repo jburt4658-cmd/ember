@@ -964,6 +964,9 @@ class SystemMixin:
         if m and m.get("kind") == "update":
             self.update_action(a)
             return True
+        if m and m.get("kind") == "motiontest":
+            self.motion_test_action(a)
+            return True
         if m and m.get("kind") == "storegame":
             self.store_action(a)
             return True
@@ -1048,76 +1051,7 @@ class SystemMixin:
             hint += "   X Y Letter"
         self.text(s, hint, (r.left + 36, r.bottom - 36), 16, TEXT_FAINT, "SemiBold")
 
-    # --------------------------------------------------- motion controllers ----
-    def motion_status(self):
-        try:
-            return json.loads(subprocess.run(sudo("/usr/local/sbin/ember-motion", "status"), capture_output=True,
-                                             text=True, timeout=10).stdout)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return {}
-
-    def open_motion(self):
-        st = self.motion_status()
-        live = {c.get("address"): c for c in st.get("connected", [])}
-        items = [("Find motion controllers", "__scan__", "")]
-        for c in st.get("connected", []):
-            if c.get("link") == "usb":
-                items.append((c.get("name", "EMBER Motion"), None, "connected by USB"))
-        for k in st.get("paired", []):
-            items.append((k.get("name") or "EMBER Motion", ("forget", k["address"], k.get("name", "")),
-                          "connected" if k["address"] in live else "not connected"))
-
-        def pick(v):
-            if v == "__scan__":
-                self.scan_motion()
-            elif isinstance(v, tuple) and v[0] == "forget":
-                self.modal = {"title": f"Forget {v[2] or 'this controller'}?",
-                              "lines": ["It won't connect to this console again until you pair it."],
-                              "options": [("Cancel", self.open_motion), ("Forget it", lambda: self.forget_motion(v[1]))],
-                              "sel": 0, "danger": 1}
-        lines = ["EMBER Motion Controllers: no buttons, just movement."]
-        if not st.get("paired") and not st.get("connected"):
-            lines.append("Turn yours on, then choose Find motion controllers.")
-        self.open_list("Motion controllers", items, pick, lines=lines)
-
-    def scan_motion(self):
-        self.modal = {"title": "Looking for motion controllers…",
-                      "lines": ["Turn the controller on and bring it close to the console."],
-                      "options": [("Cancel", self.open_motion)], "sel": 0}
-
-        def done(rc, lines):
-            if not (self.modal and self.modal.get("title", "").startswith("Looking for motion")):
-                return      # cancelled
-            found = []
-            for ln in lines:
-                if ln.strip().startswith("["):
-                    try:
-                        found = json.loads(ln)
-                    except ValueError:
-                        pass
-            new = [f for f in found if not f.get("paired")]
-            if not new:
-                self.modal = {"title": "No motion controllers found",
-                              "lines": ["Make sure it's on (its panel shows the EMBER flame with", "blinking dots) and close by."],
-                              "options": [("Try again", self.scan_motion), ("Back", self.open_motion)], "sel": 0}
-                return
-            items = [(f.get("name", "EMBER Motion"), (f["address"], f.get("name", "")),
-                      "strong signal" if (f.get("rssi") or -100) > -65 else "weak signal") for f in new]
-            self.open_list("Pair which controller?", items, lambda v: self.pair_motion(*v), on_back=self.open_motion)
-        self.run_task(sudo("/usr/local/sbin/ember-motion", "scan", "8"), on_done=done)
-
-    def pair_motion(self, address, name):
-        def done(rc, lines):
-            if any(ln.startswith("PAIRED") for ln in lines):
-                self.show_toast("Paired: it connects in a few seconds")
-            else:
-                self.show_toast("Couldn't pair it")
-            self.open_motion()
-        self.run_task(sudo("/usr/local/sbin/ember-motion", "pair", address, name or "EMBER Motion"), on_done=done)
-
-    def forget_motion(self, address):
-        self.run_task(sudo("/usr/local/sbin/ember-motion", "forget", address), on_done=lambda rc, l: self.open_motion())
-        self.modal = None
+    # (Motion controllers: motionui.py)
 
     # ---------------------------------------------------------- time zone ----
     TZ_REGIONS = ["Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"]
@@ -1200,6 +1134,8 @@ class SystemMixin:
             self.draw_keyboard(s, m)
         elif kind == "update":
             self.draw_update(s, m)
+        elif kind == "motiontest":
+            self.draw_motion_test(s, m)
         elif kind == "storegame":
             self.draw_store_modal(s, m)
         else:
@@ -1214,6 +1150,8 @@ class SystemMixin:
             return True
         if m and m.get("kind") in ("keyboard",):
             return True  # blinking cursor
+        if m and m.get("kind") == "motiontest":
+            return self.motion_test_tick()
         if m and m.get("kind") == "wifi" and m.get("scanning"):
             return False
         return False

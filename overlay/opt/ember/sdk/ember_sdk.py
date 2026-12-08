@@ -33,14 +33,19 @@ EMBER Motion Controllers (game.motion):
 
     m = game.motion
     if m.connected:
-        tx, ty = m.tilt                   # -1..1 left/right and back/forward
-        ax, ay, az = m.accel              # in g (gravity included)
+        tx, ty = m.tilt                   # -1..1 left/right and back/forward (smoothed)
+        ax, ay, az = m.accel              # in g (gravity included, not smoothed)
+    m.calibrate()                         # how it's held now counts as level
     for g in m.gestures():                # "tap" "double_tap" "shake" "flick_left" ...
         ...
     m.leds.fill((255, 80, 0))             # the controller's LED panel (32 x 32)
     m.leds.rect(4, 4, 8, 8, (0, 0, 255))
     m.leds.text(2, 12, "HI", (255, 255, 255))
     m.leds.show()                         # draw everything since the last show()
+    m.leds.ambient((0, 120, 255))         # or: the controller's own animations, in a colour
+    m.leds.idle()                         # or: give the panel back to the controller
+    m.identify()                          # flash it (which controller is player 2?)
+    m.battery                             # percent, or None if it doesn't know
 
 Several controllers: game.motion.controllers() lists them; game.motion.get(2)
 is player 2's. Nothing connected: tilt is (0, 0) and drawing does nothing.
@@ -126,6 +131,17 @@ class _Leds:
         self._hub._send(self._slot, self._cmds)
         self._cmds = []
 
+    def ambient(self, colour, effect=0):
+        """The controller's own animations, tinted with this colour (effect:
+        0 cycles; 1 fire, 2 embers, 3 plasma, 4 ripples, 5 stars)."""
+        self._cmds = []
+        self._hub._send(self._slot, [bytes([0x0A, max(0, min(5, int(effect))), *self._c(colour)])])
+
+    def idle(self):
+        """Give the panel back to the controller (its own animations)."""
+        self._cmds = []
+        self._hub._send(self._slot, [bytes([0x09])])
+
 
 class MotionController:
     """One EMBER Motion Controller. See the module docs."""
@@ -150,12 +166,32 @@ class MotionController:
 
     @property
     def tilt(self):
-        """(left/right, back/forward) tilt from -1 to 1 (about 90 degrees each way)."""
-        ax, ay, az = self.accel
+        """(left/right, back/forward) tilt from -1 to 1 (about 90 degrees each
+        way), smoothed a little so it doesn't jitter; level is lying flat, or
+        how it was held at the last calibrate()."""
         if not self.connected:
             return (0.0, 0.0)
-        return (max(-1.0, min(1.0, math.atan2(ax, az) / (math.pi / 2))),
-                max(-1.0, min(1.0, math.atan2(ay, az) / (math.pi / 2))))
+        rx, ry = self._hub._angles(self.slot)
+        ox, oy = self._hub._zero.get(self.slot, (0.0, 0.0))
+        return (max(-1.0, min(1.0, (rx - ox) / (math.pi / 2))),
+                max(-1.0, min(1.0, (ry - oy) / (math.pi / 2))))
+
+    def calibrate(self):
+        """Count the way the controller is held right now as level (tilt 0, 0)."""
+        self._hub._zero[self.slot] = self._hub._angles(self.slot)
+
+    def identify(self):
+        """Flash the controller's panel for 2 seconds (firmware 0.5+)."""
+        self._hub._send_msg({"t": "identify", "c": self.slot})
+
+    @property
+    def battery(self):
+        """Battery percent, or None if the controller doesn't know (USB powered)."""
+        return self._hub._info.get(self.slot, {}).get("battery")
+
+    @property
+    def firmware(self):
+        return self._hub._info.get(self.slot, {}).get("fw", "")
 
     def gestures(self):
         """Gestures since the last call: "tap" "double_tap" "shake" "flick_left"
@@ -172,6 +208,7 @@ class _MotionHub:
 
     def __init__(self):
         self._info, self._accel, self._gyro, self._gest = {}, {}, {}, {}
+        self._smooth, self._zero = {}, {}
         self._sock = None
         self._lock = threading.Lock()
         self._ctrl = {}
@@ -204,14 +241,35 @@ class _MotionHub:
         with self._lock:
             if t == "m":
                 self._accel[c], self._gyro[c] = m["a"], m.get("g", [0, 0, 0])
+                # Tilt: an average over about the last 50 ms (samples come
+                # ~100 a second), so it's steady without feeling slow.
+                old = self._smooth.get(c)
+                self._smooth[c] = m["a"] if old is None else [o + (n - o) * 0.35 for o, n in zip(old, m["a"])]
             elif t == "gesture":
-                self._gest.setdefault(c, []).append(m["g"])
+                q = self._gest.setdefault(c, [])
+                q.append(m["g"])
+                del q[:-16]                  # a game that never asks doesn't keep them all
             elif t == "connected":
                 self._info[c] = m
+                self._smooth.pop(c, None)
             elif t == "disconnected":
                 self._info.pop(c, None)
+            elif t == "battery" and c in self._info:
+                self._info[c]["battery"] = m.get("battery")
             elif t == "hello":
                 self._info = {d["c"]: d for d in m.get("controllers", [])}
+
+    def _angles(self, slot):
+        ax, ay, az = self._smooth.get(slot) or self._accel.get(slot, (0.0, 0.0, 1.0))
+        return math.atan2(ax, az), math.atan2(ay, az)
+
+    def _send_msg(self, msg):
+        s = self._sock
+        if s:
+            try:
+                s.sendall((json.dumps(msg) + "\n").encode())
+            except OSError:
+                pass
 
     def _take_gestures(self, slot):
         with self._lock:

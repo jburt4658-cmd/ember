@@ -23,9 +23,16 @@ anywhere else, the controller's own idle screen.
    open `firmware/ember_motion/ember_motion.ino`, and Upload.
    (If uploading doesn't start: hold BOOT, press RESET, release BOOT.)
 
-The panel shows an orange flame with blinking dots: it's waiting for a
-console. Serial Monitor (115200) shows whether the accelerometer was found
-and every gesture.
+The panel shows an orange flame, a four-character code (e.g. `3F2A`) and
+blinking dots: it's waiting for a console. It appears on the console as
+**EMBER Motion 3F2A**, so you can tell which is which with several around.
+When a console connects, the panel shows a green tick. Serial Monitor (115200)
+shows whether the accelerometer was found and every gesture.
+
+On the console: **Settings > Motion controllers** pairs it, and choosing a
+paired controller offers **Test** (a live view of its tilt and gestures, also
+on its panel), **Identify** (it flashes) and **Forget**. It also says when
+the controller's firmware is older than the latest.
 
 ## Test
 
@@ -49,4 +56,5 @@ sends `S1` to start, motion comes back as `M ax ay az` lines and gestures as
   already has room for gyroscope data.
 - Runs on USB power (a HUB75 panel draws too much for a small battery).
   Wake-on-motion sleep and battery reporting come with the real hardware.
-- Gesture thresholds are first guesses: tune them in `detectGestures()`.
+- Gesture thresholds are tuned on simulated movement: if real swings feel too
+  sensitive or not enough, change `JOLT` (1500 milli-g) in `detectGestures()`.

@@ -17,7 +17,8 @@
 #include <BLEServer.h>
 #include <BLE2902.h>
 
-#define FW_VERSION "0.4"
+#define FW_VERSION "0.5"
+#define PROTO 3
 #define MATRIX_W 32
 #define MATRIX_H 32
 
@@ -48,7 +49,36 @@ bool haveAccel = false;
 
 BLECharacteristic *motionChar, *gestureChar, *ledsChar, *infoChar;
 volatile bool connected = false;
-volatile bool consoleDrew = false;      // the console has drawn: stop our idle animation
+volatile bool justConnected = false;   // set by Bluetooth, handled in loop()
+bool consoleDrew = false;               // the console has drawn: stop our idle animation
+uint32_t connectedFlashUntil = 0;       // a green tick when a console connects
+uint32_t identifyUntil = 0;             // 0x0B: flash so the player can tell which controller this is
+char shortId[5] = "0000";               // last 4 hex digits of the Bluetooth address
+char deviceName[24] = "EMBER Motion";
+
+// LED commands arrive on the Bluetooth task (the other CPU core) while loop()
+// draws: drawing from both at once garbles the panel. So writes are queued
+// here and drawn by loop() only.
+struct LedPacket { uint16_t len; uint8_t data[250]; };
+const int LED_QUEUE = 24;
+LedPacket ledQueue[LED_QUEUE];
+volatile int ledHead = 0, ledTail = 0;   // written by Bluetooth / by loop()
+portMUX_TYPE ledLock = portMUX_INITIALIZER_UNLOCKED;
+uint32_t ledDropped = 0;
+
+void queueLed(const uint8_t *d, size_t n) {
+  if (n == 0 || n > sizeof(ledQueue[0].data)) return;
+  portENTER_CRITICAL(&ledLock);
+  int next = (ledHead + 1) % LED_QUEUE;
+  if (next == ledTail) {
+    ledDropped++;                        // loop() is behind: drop (the console sends whole frames again)
+  } else {
+    ledQueue[ledHead].len = n;
+    memcpy(ledQueue[ledHead].data, d, n);
+    ledHead = next;
+  }
+  portEXIT_CRITICAL(&ledLock);
+}
 
 // Ambient animations (connected, nothing drawing on the panel): tinted with an
 // accent colour the console sends for the game being played (0x0A).
@@ -61,19 +91,24 @@ enum Gesture : uint8_t { G_TAP = 1, G_DOUBLE_TAP, G_SHAKE, G_FLICK_LEFT, G_FLICK
 class ServerEvents : public BLEServerCallbacks {
   void onConnect(BLEServer *s) override {
     connected = true;
+    justConnected = true;
     Serial.println("console connected");
   }
   void onDisconnect(BLEServer *s) override {
     connected = false;
-    consoleDrew = false;
+    queueLed((const uint8_t *)"\x09", 1);   // back to our own screen (via loop())
     Serial.println("console disconnected: advertising again");
     BLEDevice::startAdvertising();
   }
 };
 
-// LED drawing commands (PROTOCOL.md), from Bluetooth or USB.
+// LED drawing commands (PROTOCOL.md), from Bluetooth or USB. loop() only.
 void handleLed(const uint8_t *d, size_t n) {
   if (n < 1) return;
+  if (d[0] == 0x0B) {                   // identify: flash for 2 seconds
+    identifyUntil = millis() + 2000;
+    return;
+  }
   if (d[0] == 0x09) {                   // back to the controller's own screen (a game quit)
     consoleDrew = false;
     accentR = DEFAULT_ACCENT[0]; accentG = DEFAULT_ACCENT[1]; accentB = DEFAULT_ACCENT[2];
@@ -141,12 +176,23 @@ void handleLed(const uint8_t *d, size_t n) {
 class LedWrites : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
     auto v = c->getValue();            // String (core 3.x) or std::string (core 2.x)
-    handleLed((const uint8_t *)v.c_str(), v.length());
+    queueLed((const uint8_t *)v.c_str(), v.length());
   }
 };
 
+String infoJson() {
+  return String("{\"name\":\"") + deviceName + "\",\"id\":\"" + shortId + "\",\"fw\":\"" + FW_VERSION +
+         "\",\"w\":" + MATRIX_W + ",\"h\":" + MATRIX_H + ",\"accel\":\"" + (haveAccel ? "LIS3DH" : "none") +
+         "\",\"gyro\":false,\"proto\":" + PROTO + "}";
+}
+
 void startBle() {
-  BLEDevice::init("EMBER Motion");
+  // A name of its own ("EMBER Motion 3F2A"), so two controllers can be told
+  // apart when pairing; the panel shows the same 4 characters while it waits.
+  uint64_t mac = ESP.getEfuseMac();
+  snprintf(shortId, sizeof(shortId), "%02X%02X", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  snprintf(deviceName, sizeof(deviceName), "EMBER Motion %s", shortId);
+  BLEDevice::init(deviceName);
   BLEDevice::setMTU(247);
   BLEServer *server = BLEDevice::createServer();
   server->setCallbacks(new ServerEvents());
@@ -159,29 +205,45 @@ void startBle() {
   ledsChar = svc->createCharacteristic(LEDS_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   ledsChar->setCallbacks(new LedWrites());
   infoChar = svc->createCharacteristic(INFO_UUID, BLECharacteristic::PROPERTY_READ);
-  String info = String("{\"name\":\"EMBER Motion\",\"fw\":\"") + FW_VERSION + "\",\"w\":" + MATRIX_W +
-                ",\"h\":" + MATRIX_H + ",\"accel\":\"LIS3DH\",\"gyro\":false,\"proto\":2}";
+  String info = infoJson();
   infoChar->setValue((uint8_t *)info.c_str(), info.length());
   svc->start();
 
   BLEAdvertising *adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
+  adv->setMinPreferred(0x06);           // ask for a short connection interval: less lag
+  adv->setMaxPreferred(0x12);
   BLEDevice::startAdvertising();
 }
 
 // ------------------------------------------------------------- gestures ----
-// Shake: several strong jolts in a short time. Flick: one sharp sideways or
-// up/down push. Taps come from the LIS3DH's own click detector.
+// Gestures use the movement only: gravity (a slow average of the readings) is
+// taken away first, so they work however the controller is held.
+//   Shake: 3+ jolts within 700 ms (at most one a second).
+//   Flick: one sharp push left/right/up/down. A push is followed by a jolt the
+//          other way when the hand stops, and a shake starts like a push, so a
+//          flick is only sent 250 ms after the push if no third jolt came.
+//   Taps: the LIS3DH's own click detector.
 const float G = 1000.0f;                // milli-g per g
-uint32_t shakePeaks[6];
-uint8_t shakeCount = 0;
-uint32_t lastGestureMs = 0;
+const float JOLT = 1500.0f;             // movement (gravity taken away) that counts as a jolt
+const float JOLT_END = 900.0f;
+uint32_t joltTimes[6];
+uint8_t joltCount = 0;
+uint32_t lastGestureMs = 0, lastShakeMs = 0;
+float gravX = 0, gravY = 0, gravZ = G;
+bool haveGravity = false;
+bool inJolt = false;
+float joltPeak = 0, joltDx = 0, joltDz = 0;   // the strongest moment of the current jolt
+uint8_t pendingFlick = 0;
+uint32_t pendingFlickAt = 0, pendingSince = 0;
 
-// USB mode (no Bluetooth needed): the PC sends "S1" to start streaming;
+// USB mode (no Bluetooth needed): the PC sends "S1" to start streaming (and
+// again every second or so: streaming stops 3 s after the PC goes quiet);
 // motion goes out as "M ax ay az" lines, gestures as "G n", and LED commands
 // come in as "L <hex bytes>" lines (the same bytes as the Bluetooth LEDs writes).
 bool usbStreaming = false;
+uint32_t usbLastSeen = 0;
 
 void sendGesture(uint8_t g) {
   lastGestureMs = millis();
@@ -192,40 +254,60 @@ void sendGesture(uint8_t g) {
   }
 }
 
+int recentJolts(uint32_t now, uint32_t window) {
+  int n = 0;
+  for (int i = 0; i < 6 && i < joltCount; i++)
+    if (now - joltTimes[i] < window) n++;
+  return n;
+}
+
 void detectGestures(float ax, float ay, float az) {
   uint32_t now = millis();
-  float mag = sqrtf(ax * ax + ay * ay + az * az);
-  if (now - lastGestureMs < 350) return;      // let one gesture finish before the next
-
-  // Shake: 3+ peaks over 2.2 g within 700 ms.
-  static bool aboveShake = false;
-  if (mag > 2.2f * G && !aboveShake) {
-    aboveShake = true;
-    shakePeaks[shakeCount % 6] = now;
-    shakeCount++;
-    int recent = 0;
-    for (int i = 0; i < 6 && i < shakeCount; i++)
-      if (now - shakePeaks[i] < 700) recent++;
-    if (recent >= 3) {
-      shakeCount = 0;
-      sendGesture(G_SHAKE);
-      return;
-    }
-  } else if (mag < 1.6f * G) {
-    aboveShake = false;
+  if (!haveGravity) { gravX = ax; gravY = ay; gravZ = az; haveGravity = true; }
+  const float k = 0.04f;                // ~250 ms average at 100 samples a second
+  float dx = ax - gravX, dy = ay - gravY, dz = az - gravZ;
+  float mag = sqrtf(dx * dx + dy * dy + dz * dz);
+  if (mag < JOLT_END) {                 // (don't let a swing drag the gravity estimate)
+    gravX += dx * k; gravY += dy * k; gravZ += dz * k;
   }
 
-  // Flick: a single strong push on x (left/right) or z (up/down), not part of a shake.
-  if (shakeCount == 0 || now - shakePeaks[(shakeCount - 1) % 6] > 700) {
-    if (fabsf(ax) > 1.8f * G && fabsf(ax) > fabsf(az)) sendGesture(ax > 0 ? G_FLICK_RIGHT : G_FLICK_LEFT);
-    else if (fabsf(az - G) > 1.8f * G && fabsf(az - G) > fabsf(ax)) sendGesture(az > G ? G_FLICK_UP : G_FLICK_DOWN);
+  // Jolts: shakes and flicks.
+  if (!inJolt && mag > JOLT) {
+    inJolt = true;
+    joltPeak = 0;
+    joltTimes[joltCount % 6] = now;
+    joltCount++;
+    if (recentJolts(now, 700) >= 3) {
+      pendingFlick = 0;
+      if (now - lastShakeMs > 1000) {     // one shake a second at most, however long it goes on
+        lastShakeMs = now;
+        sendGesture(G_SHAKE);
+      }
+    }
+  }
+  if (inJolt) {
+    if (mag > joltPeak) { joltPeak = mag; joltDx = dx; joltDz = dz; }
+    if (mag < JOLT_END) {
+      inJolt = false;
+      if (!pendingFlick && recentJolts(now, 700) == 1 && now - lastGestureMs > 350 && now - lastShakeMs > 700) {
+        // The first jolt: a flick in its direction, unless a shake follows.
+        if (fabsf(joltDx) > fabsf(joltDz)) pendingFlick = joltDx > 0 ? G_FLICK_RIGHT : G_FLICK_LEFT;
+        else pendingFlick = joltDz > 0 ? G_FLICK_UP : G_FLICK_DOWN;
+        pendingFlickAt = now + 250;
+        pendingSince = now;
+      }
+    }
+  }
+  if (pendingFlick && now >= pendingFlickAt) {
+    if (recentJolts(now, now - pendingSince + 400) <= 2) sendGesture(pendingFlick);
+    pendingFlick = 0;
   }
 
   // Taps: the LIS3DH detects single and double clicks itself.
   uint8_t click = lis.getClick();
-  if (click & 0x30) {
-    if (click & 0x20) sendGesture(G_DOUBLE_TAP);
-    else if (click & 0x10) sendGesture(G_TAP);
+  if ((click & 0x30) && now - lastGestureMs > 250) {
+    pendingFlick = 0;                   // a tap jolts too: it isn't a flick
+    sendGesture((click & 0x20) ? G_DOUBLE_TAP : G_TAP);
   }
 }
 
@@ -243,21 +325,49 @@ uint16_t tint(uint8_t level) {
                 accentB + (255 - accentB) * k / 255);
 }
 
+// Waiting for a console: the EMBER flame, this controller's code (the end of
+// its name, "EMBER Motion 3F2A", as the console lists it) and waiting dots.
 void drawPairing(uint32_t t) {
   matrix.fillScreen(0);
   int cx = MATRIX_W / 2;
   float flicker = 0.85f + 0.15f * sinf(t / 120.0f);
-  for (int y = 0; y < 20; y++) {               // diamond flame, orange outside, yellow core
-    int half = y < 10 ? y : 19 - y;
+  for (int y = 0; y < 16; y++) {               // diamond flame, orange outside, yellow core
+    int half = y < 8 ? y : 15 - y;
     for (int x = -half; x <= half; x++) {
-      bool core = abs(x) < half - 2 && y > 6;
-      matrix.drawPixel(cx + x, 4 + y, core ? colour(255, 190 * flicker, 60) : colour(255 * flicker, 90, 20));
+      bool core = abs(x) < half - 2 && y > 5;
+      matrix.drawPixel(cx + x, 1 + y, core ? colour(255, 190 * flicker, 60) : colour(255 * flicker, 90, 20));
     }
   }
+  matrix.setTextWrap(false);
+  matrix.setTextSize(1);
+  matrix.setTextColor(colour(200, 190, 180));
+  matrix.setCursor(cx - 12, 19);
+  matrix.print(shortId);
   for (int i = 0; i < 3; i++) {
     bool on = ((t / 300) % 3) == (uint32_t)i;
-    matrix.fillRect(cx - 7 + i * 6, 27, 3, 3, on ? colour(255, 255, 255) : colour(60, 60, 60));
+    matrix.fillRect(cx - 7 + i * 6, 29, 2, 2, on ? colour(255, 255, 255) : colour(60, 60, 60));
   }
+}
+
+// A console connected: a green tick.
+void drawConnected(uint32_t left) {
+  matrix.fillScreen(0);
+  uint16_t c = colour(60, 230, 90);
+  for (int w = -1; w <= 1; w++) {
+    matrix.drawLine(8, 16 + w, 13, 21 + w, c);
+    matrix.drawLine(13, 21 + w, 24, 10 + w, c);
+  }
+}
+
+// Identify: flash white with the controller's code.
+void drawIdentify(uint32_t t) {
+  bool on = (t / 250) % 2 == 0;
+  matrix.fillScreen(on ? colour(255, 255, 255) : 0);
+  matrix.setTextWrap(false);
+  matrix.setTextSize(1);
+  matrix.setTextColor(on ? 0 : colour(255, 255, 255));
+  matrix.setCursor(MATRIX_W / 2 - 12, 12);
+  matrix.print(shortId);
 }
 
 // 1. Fire (the classic "Doom fire": heat rises and cools).
@@ -358,12 +468,13 @@ void setup() {
     lis.setClick(2, 60);                       // single + double tap; threshold for 8 g range
   }
   startBle();
-  Serial.println("advertising as \"EMBER Motion\"");
+  Serial.printf("advertising as \"%s\"\n", deviceName);
 }
 
 // ----------------------------------------------------------------- loop ----
 uint16_t seq = 0;
 uint32_t lastSample = 0, lastIdle = 0;
+bool identifyShown = false;           // identify drew over the console's picture
 char usbLine[600];
 size_t usbLen = 0;
 
@@ -382,8 +493,14 @@ void readUsb() {
       continue;
     }
     usbLine[usbLen] = 0;
+    if (usbLen) usbLastSeen = millis();
     if (usbLen >= 2 && usbLine[0] == 'S') {
-      usbStreaming = usbLine[1] == '1';
+      bool on = usbLine[1] == '1';
+      if (usbStreaming && !on) consoleDrew = false;
+      usbStreaming = on;
+    } else if (usbLen == 1 && usbLine[0] == 'I') {
+      Serial.print("I ");
+      Serial.println(infoJson());
     } else if (usbLen > 2 && usbLine[0] == 'L') {
       static uint8_t bytes[300];
       size_t n = 0;
@@ -398,8 +515,32 @@ void readUsb() {
   }
 }
 
+void drainLedQueue() {
+  static LedPacket p;
+  while (true) {
+    portENTER_CRITICAL(&ledLock);
+    bool empty = ledTail == ledHead;
+    if (!empty) {
+      p.len = ledQueue[ledTail].len;
+      memcpy(p.data, ledQueue[ledTail].data, p.len);
+      ledTail = (ledTail + 1) % LED_QUEUE;
+    }
+    portEXIT_CRITICAL(&ledLock);
+    if (empty) return;
+    handleLed(p.data, p.len);
+  }
+}
+
 void loop() {
   uint32_t now = millis();
+  if (justConnected) {
+    justConnected = false;
+    connectedFlashUntil = now + 700;
+  }
+  if (usbStreaming && now - usbLastSeen > 3000) {   // the PC stopped talking to us
+    usbStreaming = false;
+    consoleDrew = false;
+  }
   if (haveAccel && now - lastSample >= 10) {       // 100 samples a second
     lastSample = now;
     sensors_event_t e;
@@ -425,8 +566,21 @@ void loop() {
     }
   }
   readUsb();
-  if (!consoleDrew && now - lastIdle > 50) {
+  drainLedQueue();
+  // Feedback: identify goes over anything for 2 s (then back to our own
+  // screen until the console draws again); the connected tick shows only until
+  // the console draws something.
+  bool identifying = (int32_t)(identifyUntil - now) > 0;
+  bool tick = !consoleDrew && (int32_t)(connectedFlashUntil - now) > 0;
+  bool feedback = identifying || tick;
+  if (feedback && now - lastIdle > 50) {
     lastIdle = now;
+    if (identifying) { drawIdentify(now); identifyShown = true; }
+    else drawConnected(connectedFlashUntil - now);
+    matrix.show();
+  } else if (!feedback && (!consoleDrew || identifyShown) && now - lastIdle > 50) {
+    lastIdle = now;
+    if (identifyShown) { consoleDrew = false; identifyShown = false; }
     drawIdle(now);
   }
   delay(1);

@@ -18,6 +18,7 @@ import struct
 import sys
 import time
 
+SERVICE = "4e9a0001-7f21-4c5b-9e1d-6d2a8e1b0000"
 MOTION = "4e9a0002-7f21-4c5b-9e1d-6d2a8e1b0000"
 GESTURE = "4e9a0003-7f21-4c5b-9e1d-6d2a8e1b0000"
 LEDS = "4e9a0004-7f21-4c5b-9e1d-6d2a8e1b0000"
@@ -71,7 +72,7 @@ def run_serial(port):
         print(f"Connected on {port}")
         s.write(b"S1\n")                       # start streaming
         buf = b""
-        next_frame = time.monotonic()
+        next_frame = last_hello = time.monotonic()
         try:
             while True:
                 buf += s.read(4096)
@@ -82,6 +83,9 @@ def run_serial(port):
                         game.motion(*(int(p) for p in parts[1:]))
                     elif len(parts) == 2 and parts[0] == "G":
                         game.gesture(int(parts[1]))
+                if time.monotonic() - last_hello > 1:      # firmware 0.5 stops 3 s after the PC goes quiet
+                    last_hello = time.monotonic()
+                    s.write(b"S1\n")
                 if time.monotonic() >= next_frame:
                     next_frame += 1 / 30
                     for cmd in game.frame():
@@ -97,12 +101,18 @@ async def run_ble():
     except ImportError:
         sys.exit("Install bleak first:  pip install bleak   (or use --serial PORT over USB)")
     print("Looking for EMBER Motion…")
-    dev = await BleakScanner.find_device_by_name("EMBER Motion", timeout=15)
+
+    def is_ours(d, adv):          # "EMBER Motion" (firmware 0.4) or "EMBER Motion 3F2A" (0.5+)
+        return (adv.local_name or d.name or "").startswith("EMBER Motion") or \
+            SERVICE in [u.lower() for u in (adv.service_uuids or [])]
+    dev = await BleakScanner.find_device_by_filter(is_ours, timeout=15)
     if not dev:
-        sys.exit("Not found: is it powered on and showing the flame with dots?")
+        sys.exit("Not found: is it powered on and showing the flame?")
     game = Marble()
     async with BleakClient(dev) as c:
-        print("Connected:", (await c.read_gatt_char(INFO)).decode())
+        info = (await c.read_gatt_char(INFO)).decode()
+        print("Connected:", info)
+        batch = '"proto":' in info and '"proto":1' not in info      # firmware 0.2+: a frame in one write
 
         def on_motion(_h, data):
             seq, ax, ay, az, gx, gy, gz, flags, batt = struct.unpack("<H6hBB", data[:16])
@@ -111,8 +121,12 @@ async def run_ble():
         await c.start_notify(MOTION, on_motion)
         await c.start_notify(GESTURE, lambda _h, d: game.gesture(d[0]))
         while True:
-            for cmd in game.frame():
-                await c.write_gatt_char(LEDS, cmd, response=False)
+            frame = game.frame()
+            if batch:
+                await c.write_gatt_char(LEDS, bytes([0x08]) + b"".join(bytes([len(x)]) + x for x in frame), response=False)
+            else:
+                for cmd in frame:
+                    await c.write_gatt_char(LEDS, cmd, response=False)
             await asyncio.sleep(1 / 30)
 
 

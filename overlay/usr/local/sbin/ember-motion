@@ -6,6 +6,7 @@
     ember-motion pair ADDRESS   remember a controller: it connects whenever it's on
     ember-motion forget ADDRESS
     ember-motion status         JSON: paired and connected controllers
+    ember-motion identify ADDR  make a connected controller flash (ADDR, or "usb")
 
 Bluetooth controllers connect only once paired (Settings > Motion controllers),
 so a console never takes over someone else's. A controller plugged in by USB
@@ -19,13 +20,16 @@ object per line (the EMBER SDK wraps this as game.motion):
                      {"t": "m", "c": 1, "a": [x, y, z], "g": [x, y, z]}   acceleration in g,
                                                     rotation in degrees/second (0 without a gyroscope)
                      {"t": "gesture", "c": 1, "g": "shake"}
+                     {"t": "battery", "c": 1, "battery": 80}    percent (null: unknown)
   to the service:    {"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}    LED commands as hex
                                                     (see hardware/motion-controller/PROTOCOL.md)
+                     {"t": "identify", "c": 1}  (or "address": ...)   make it flash
 """
 import asyncio
 import glob
 import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -123,16 +127,40 @@ class Hub:
     def gesture(self, ctrl, code):
         self.send({"t": "gesture", "c": ctrl.slot, "g": GESTURES.get(code, str(code))})
 
+    def battery(self, ctrl, pct):
+        pct = None if pct > 100 else pct
+        if pct != ctrl.battery:
+            ctrl.battery = pct
+            self.send({"t": "battery", "c": ctrl.slot, "battery": pct})
+            self.status()
+
+    def info(self, ctrl, info):
+        """A USB controller told us what it is (firmware 0.5+)."""
+        ctrl.info.update({k: v for k, v in info.items() if k != "name"})
+        if info.get("name"):
+            ctrl.name = f"{info['name']} (USB)"
+        self.send(dict(ctrl.describe(), t="connected"))     # (games and the dashboard see the new details)
+        self.status()
+
+    def find(self, c=None, address=None):
+        if c is not None:
+            return self.ctrls.get(c)
+        return next((x for x in self.ctrls.values()
+                     if x.address == address or (address == "usb" and x.link == "usb")), None)
+
 
 class Controller:
     def __init__(self, address, info, link):
         self.address, self.info, self.link = address, info, link
         self.name = info.get("name", "EMBER Motion")
         self.slot = 0
+        self.battery = None        # percent, when the controller knows
 
     def describe(self):
         return {"c": self.slot, "name": self.name, "address": self.address, "link": self.link,
-                "w": self.info.get("w", 32), "h": self.info.get("h", 32), "gyro": bool(self.info.get("gyro"))}
+                "w": self.info.get("w", 32), "h": self.info.get("h", 32), "gyro": bool(self.info.get("gyro")),
+                "id": self.info.get("id", ""), "fw": self.info.get("fw", ""), "proto": int(self.info.get("proto", 1)),
+                "battery": self.battery}
 
 
 class BleController(Controller):
@@ -193,10 +221,12 @@ class UsbController(Controller):
         self.lock = threading.Lock()
 
     def leds(self, cmds):
-        data = b"".join(b"L " + c.hex().encode() + b"\n" for c in cmds)
+        self.send_line(b"".join(b"L " + c.hex().encode() + b"\n" for c in cmds).rstrip(b"\n"))
+
+    def send_line(self, data):
         with self.lock:
             try:
-                self.ser.write(data)
+                self.ser.write(data + b"\n")
             except Exception:
                 pass
 
@@ -205,13 +235,21 @@ async def ble_loop(hub):
     from bleak import BleakClient, BleakScanner
     busy = set()
 
+    # Looking for a controller that's off means Bluetooth scanning, which costs
+    # power and can disturb Wi-Fi on shared radios: look less often the longer
+    # it's been away (4 s, doubling up to 30 s; at once after it was connected).
+    wait = {}               # address -> (next try, delay)
+
     async def connect(addr):
         busy.add(addr)
         client = None
         try:
-            dev = await BleakScanner.find_device_by_address(addr, timeout=6)
+            dev = await BleakScanner.find_device_by_address(addr, timeout=5)
             if not dev:
+                delay = min(30, wait.get(addr, (0, 2))[1] * 2)
+                wait[addr] = (time.monotonic() + delay, delay)
                 return
+            wait.pop(addr, None)
             gone = asyncio.Event()
             client = BleakClient(dev, disconnected_callback=lambda _c: gone.set())
             await client.connect(timeout=12)
@@ -225,6 +263,8 @@ async def ble_loop(hub):
                 if len(data) >= 14:
                     _seq, ax, ay, az, gx, gy, gz = struct.unpack("<H6h", bytes(data[:14]))
                     hub.motion(ctrl, [ax / 1000, ay / 1000, az / 1000], [gx / 10, gy / 10, gz / 10])
+                if len(data) >= 16:
+                    hub.battery(ctrl, data[15])
 
             await client.start_notify(MOTION, on_motion)
             await client.start_notify(GESTURE, lambda _h, d: hub.gesture(ctrl, d[0]))
@@ -247,9 +287,9 @@ async def ble_loop(hub):
         connected = {c.address for c in hub.ctrls.values()}
         for k in load_known():
             a = k.get("address", "")
-            if a and a not in connected and a not in busy:
+            if a and a not in connected and a not in busy and time.monotonic() >= wait.get(a, (0, 0))[0]:
                 asyncio.create_task(connect(a))
-        await asyncio.sleep(4)
+        await asyncio.sleep(2)
 
 
 def usb_ports():
@@ -275,15 +315,27 @@ def usb_reader(hub, loop, path):
         print(f"{path}: {e}", flush=True)
         return
     ctrl = UsbController(path, ser)
-    ser.write(b"S1\n")
+    ctrl.send_line(b"S1")
+    ctrl.send_line(b"I")          # what it is (firmware 0.5+ answers "I {json}")
     loop.call_soon_threadsafe(hub.add, ctrl)
     buf = b""
+    last_hello = time.monotonic()
     try:
         while True:
             buf += ser.read(4096)
+            if time.monotonic() - last_hello > 1:      # keep streaming: it stops 3 s after we go quiet
+                last_hello = time.monotonic()
+                ctrl.send_line(b"S1")
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                p = line.decode(errors="replace").split()
+                text = line.decode(errors="replace").strip()
+                if text.startswith("I {"):
+                    try:
+                        loop.call_soon_threadsafe(hub.info, ctrl, json.loads(text[2:]))
+                    except ValueError:
+                        pass
+                    continue
+                p = text.split()
                 if len(p) == 4 and p[0] == "M":
                     a = [int(v) / 1000 for v in p[1:]]
                     loop.call_soon_threadsafe(hub.motion, ctrl, a, [0, 0, 0])
@@ -329,6 +381,12 @@ async def serve():
                 except ValueError:
                     continue
                 ctrl = hub.ctrls.get(msg.get("c"))
+                if msg.get("t") == "identify":
+                    target = hub.find(msg.get("c"), msg.get("address"))
+                    if target:
+                        target.leds([bytes([0x0B])])
+                    writer.write((json.dumps({"t": "identified", "ok": bool(target)}) + "\n").encode())
+                    continue
                 if msg.get("t") == "leds" and ctrl:
                     cmds = []
                     for h in msg.get("cmds", [])[:64]:
@@ -409,6 +467,19 @@ def main():
     elif cmd == "forget" and len(a) == 2:
         save_known([k for k in load_known() if k["address"] != a[1].upper()])
         print("FORGOTTEN " + a[1].upper())
+    elif cmd == "identify" and len(a) == 2:
+        try:
+            with socket.create_connection(("127.0.0.1", PORT), timeout=3) as s:
+                s.sendall((json.dumps({"t": "identify", "address": a[1] if a[1] == "usb" else a[1].upper()}) + "\n").encode())
+                f = s.makefile()
+                for line in f:
+                    m = json.loads(line)
+                    if m.get("t") == "identified":
+                        print("OK" if m["ok"] else "ERROR not connected")
+                        sys.exit(0 if m["ok"] else 1)
+        except (OSError, ValueError) as e:
+            print(f"ERROR {e}")
+            sys.exit(1)
     elif cmd == "status":
         try:
             out(json.load(open(STATUS)))

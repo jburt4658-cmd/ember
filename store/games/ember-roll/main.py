@@ -2,7 +2,8 @@
 
 Tilt the controller to roll the ember around the arena and catch the sparks
 before time runs out. The arena is on the controller's LED panel too.
-Shake to start a new round.
+Shake to start a new round. Each round starts with a short "get ready": hold
+the controller however is comfortable, and that counts as level.
 
 No motion controller? The left stick or the arrow keys tilt the arena, and A
 starts a new round.
@@ -17,6 +18,7 @@ import pygame  # noqa: E402
 
 W, H = ember.W, ember.H
 ROUND = 45.0
+READY = 1.5                                   # "get ready" before a round (then: calibrate)
 ARENA = pygame.Rect(240, 60, 800, 600)        # square-ish play area on the TV
 GRID = 32                                     # the LED panel is 32 x 32
 EMBER, HOT, SPARK = (255, 112, 40), (255, 190, 70), (120, 220, 255)
@@ -33,6 +35,7 @@ class Roll:
         self.score, self.time_left = 0, ROUND
         self.over = False
         self.trail = []
+        self.ready = READY
         self.new_spark()
 
     def new_spark(self):
@@ -56,6 +59,11 @@ class Roll:
         if self.over:
             if "a" in self.game.pressed() or "start" in self.game.pressed():
                 self.reset()
+            return
+        if self.ready > 0:
+            self.ready -= dt
+            if self.ready <= 0 and self.game.motion.connected:
+                self.game.motion.calibrate()      # however it's held now is level
             return
         tx, ty = self.tilt()
         self.vx = (self.vx + tx * 1.6 * dt) * (1 - 1.2 * dt)
@@ -102,6 +110,10 @@ class Roll:
         g.text(f"best {self.best}", (W - 60, 140), 22, (170, 160, 150), "SemiBold", anchor="topright")
         how = "Tilt to roll  ·  shake for a new round" if g.motion.connected else "Stick or arrows to roll  ·  A: new round"
         g.text(how, (W // 2, H - 30), 20, (120, 112, 106), "SemiBold", anchor="center")
+        if self.ready > 0 and not self.over:
+            g.text("Get ready", (W // 2, H // 2 - 40), 80, (240, 236, 232), anchor="center")
+            if g.motion.connected:
+                g.text("Hold it however is comfortable: that's level", (W // 2, H // 2 + 36), 26, HOT, anchor="center")
         if self.over:
             g.text("Time!", (W // 2, H // 2 - 40), 96, (240, 236, 232), anchor="center")
             g.text(f"{self.score} sparks", (W // 2, H // 2 + 40), 36, HOT, anchor="center")
@@ -114,6 +126,11 @@ class Roll:
         if self.over:
             leds.fill((40, 10, 0))
             leds.text(4 if self.score < 10 else 1, 12, str(self.score), HOT, 1)
+        elif self.ready > 0:
+            leds.fill((6, 4, 8))
+            n = math.ceil(self.ready / READY * 3)      # 3 2 1 dots
+            for i in range(n):
+                leds.rect(9 + i * 6, 15, 3, 3, HOT)
         else:
             leds.fill((6, 4, 8))
             sx, sy = int(self.sx * (GRID - 1)), int(self.sy * (GRID - 1))

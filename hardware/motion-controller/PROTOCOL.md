@@ -1,6 +1,9 @@
 # EMBER Motion Controller: Bluetooth protocol (v1)
 
-The controller is a Bluetooth Low Energy peripheral named **`EMBER Motion`**.
+The controller is a Bluetooth Low Energy peripheral named **`EMBER Motion XXXX`**,
+where XXXX is four hex digits from its Bluetooth address (firmware 0.5+; earlier
+firmware is just `EMBER Motion`). The panel shows the same four characters while
+it waits for a console, so players can tell controllers apart when pairing.
 Everything is in one custom GATT service. Multi-byte numbers are
 little-endian unless noted.
 
@@ -54,6 +57,7 @@ draw into a back buffer; **0x06 show** puts it on the matrix (no flicker).
 | 0x07 rect | x, y, w, h, r, g, b | filled rectangle |
 | 0x09 idle | (none) | back to the controller's own screen (the console sends it when a game quits) |
 | 0x0A ambient | effect (0 = cycle; 1 fire, 2 embers, 3 plasma, 4 ripples, 5 stars), r, g, b | the controller's own animations, tinted with this colour (the console sends the playing game's colour) |
+| 0x0B identify | (none) | flash white with the controller's code for 2 seconds, then its own screen until the console draws again (firmware 0.5+) |
 | 0x08 batch | length, command, length, command, ... | several commands in one write (firmware 0.2+, `"proto": 2` in Info): send a whole frame at once |
 
 Send at most one frame per connection interval: Bluetooth can't carry many
@@ -68,8 +72,28 @@ Writes can be up to the negotiated MTU minus 3 bytes (the firmware asks for
 JSON, for example:
 
 ```json
-{"name": "EMBER Motion", "fw": "0.1", "w": 32, "h": 32, "accel": "LIS3DH", "gyro": false}
+{"name": "EMBER Motion 3F2A", "id": "3F2A", "fw": "0.5", "w": 32, "h": 32, "accel": "LIS3DH", "gyro": false, "proto": 3}
 ```
+
+`proto`: 1 (firmware 0.1), 2 (0x08 batch, firmware 0.2+), 3 (0x0B identify,
+unique names, firmware 0.5+).
+
+## What the panel shows by itself
+
+- Waiting for a console: the EMBER flame, the controller's code and waiting dots.
+- A console connected: a green tick, until the console draws something.
+- Connected, nothing drawing: the ambient animations (0x0A sets their colour).
+
+## Gestures (how the firmware detects them)
+
+Gravity (a slow average of the readings) is taken away first, so gestures work
+however the controller is held. A *jolt* is movement over 1.5 g.
+
+- **Shake**: 3 jolts within 700 ms; at most one shake a second while it goes on.
+- **Flick**: a single jolt (the hand stopping afterwards can add a second), in
+  the direction of its strongest moment, sent 250 ms after it ends if no shake
+  followed.
+- **Tap / double tap**: the accelerometer's own click detector.
 
 ## USB (serial) link
 
@@ -79,6 +103,11 @@ e.g. for testing on a PC without Bluetooth:
 | Direction | Line | Meaning |
 |---|---|---|
 | to the controller | `S1` / `S0` | start / stop streaming |
+| to the controller | `I` | what it is: answers `I {json}` (the Info JSON; firmware 0.5+) |
 | from the controller | `M ax ay az` | motion sample in milli-g, ~100 per second |
 | from the controller | `G n` | gesture (numbers as above) |
 | to the controller | `L <hex>` | one LEDs command, as hex bytes (e.g. `L 02ff0000` = fill red) |
+
+Send `S1` again about once a second: from firmware 0.5 streaming stops (and the
+panel goes back to waiting) 3 seconds after the PC goes quiet, e.g. when a
+script is closed.

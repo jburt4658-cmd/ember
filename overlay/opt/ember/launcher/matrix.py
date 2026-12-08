@@ -54,8 +54,15 @@ def fit_square(surf, size):
 
 
 class MatrixLink:
+    """The dashboard's connection to the ember-motion service: draws on the
+    panels, and keeps each controller's latest motion and gestures (for
+    Settings > Motion controllers > Test)."""
+
     def __init__(self):
         self.ctrls = {}               # slot -> (w, h)
+        self.info = {}                # slot -> what the service said about it (name, address, fw...)
+        self.accel = {}               # slot -> latest [x, y, z] in g
+        self.gestures = []            # [(time, slot, name)], newest last
         self.out = queue.Queue(maxsize=4)
         self.lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
@@ -69,12 +76,20 @@ class MatrixLink:
             sizes = list(self.ctrls.values())
         return sizes[0] if sizes else (32, 32)
 
-    def send(self, cmds):
-        """One whole frame (or [\"09\"] for idle) to every connected controller.
-        Drops it if the service is behind: only the newest frame matters."""
+    def slot_of(self, address):
+        with self.lock:
+            return next((c for c, i in self.info.items() if i.get("address") == address), None)
+
+    def identify(self, slot):
+        self.send(None, msg={"t": "identify", "c": slot})
+
+    def send(self, cmds, slot=None, msg=None):
+        """One whole frame (or [\"09\"] for idle) to every connected controller
+        (or just `slot`). Drops it if the service is behind: only the newest
+        frame matters."""
         while True:
             try:
-                self.out.put_nowait(cmds)
+                self.out.put_nowait((cmds, slot, msg))
                 return
             except queue.Full:
                 try:
@@ -104,11 +119,14 @@ class MatrixLink:
                     except socket.timeout:
                         pass
                     try:
-                        cmds = self.out.get(timeout=0.05)
+                        cmds, only, msg = self.out.get(timeout=0.02)
                     except queue.Empty:
                         continue
+                    if msg:
+                        s.sendall((json.dumps(msg) + "\n").encode())
+                        continue
                     with self.lock:
-                        slots = list(self.ctrls)
+                        slots = [only] if only in self.ctrls else ([] if only else list(self.ctrls))
                     for c in slots:
                         s.sendall((json.dumps({"t": "leds", "c": c, "cmds": cmds}) + "\n").encode())
             except OSError:
@@ -117,6 +135,7 @@ class MatrixLink:
                 s.close()
                 with self.lock:
                     self.ctrls.clear()
+                    self.info.clear()
                 self.changed = True
             time.sleep(2)
 
@@ -129,14 +148,24 @@ class MatrixLink:
             return
         t = m.get("t")
         if t == "m":
-            return                      # motion: the dashboard doesn't use it
+            self.accel[m.get("c")] = m.get("a")
+            return
+        if t == "gesture":
+            self.gestures = (self.gestures + [(time.monotonic(), m.get("c"), m.get("g"))])[-8:]
+            return
         with self.lock:
             if t == "hello":
+                self.info = {c["c"]: c for c in m.get("controllers", [])}
                 self.ctrls = {c["c"]: (c.get("w", 32), c.get("h", 32)) for c in m.get("controllers", [])}
             elif t == "connected":
+                self.info[m["c"]] = m
                 self.ctrls[m["c"]] = (m.get("w", 32), m.get("h", 32))
             elif t == "disconnected":
                 self.ctrls.pop(m.get("c"), None)
+                self.info.pop(m.get("c"), None)
+            elif t == "battery" and m.get("c") in self.info:
+                self.info[m["c"]]["battery"] = m.get("battery")
+                return
             else:
                 return
         self.changed = True             # (re)draw for the new controller
@@ -151,6 +180,8 @@ class MatrixMixin:
         self.matrix_want = (None, 0.0)   # what it should show, and since when
 
     def matrix_target(self):
+        if self.modal and self.modal.get("kind") == "motiontest":
+            return "test"                 # the test screen draws on the panel itself
         if self.tab != 0 or self.setup or self.modal or getattr(self, "playing", None):
             return "idle"
         it = self.current()
@@ -180,6 +211,8 @@ class MatrixMixin:
         if abs(getattr(self, "carousel_pos", 0) - round(getattr(self, "carousel_pos", 0))) > 0.05:
             return                       # still sliding
         self.matrix_key = target
+        if target == "test":
+            return
         if target == "idle":
             link.send(["09"])
             return

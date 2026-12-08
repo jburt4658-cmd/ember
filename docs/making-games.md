@@ -171,8 +171,9 @@ on top. Players pair it in **Settings > Motion controllers**.
 ```python
 m = game.motion
 if m.connected:
-    tx, ty = m.tilt                 # -1..1: tilted left/right, back/forward
+    tx, ty = m.tilt                 # -1..1: tilted left/right, back/forward (smoothed)
     ax, ay, az = m.accel            # acceleration in g (lying flat: z = 1)
+m.calibrate()                       # however it's held right now counts as level
 for g in m.gestures():              # "tap" "double_tap" "shake" "flick_left"
     ...                             # "flick_right" "flick_up" "flick_down"
 m.leds.fill((255, 80, 0))           # draw on the controller's LED panel...
@@ -180,6 +181,17 @@ m.leds.rect(4, 4, 8, 8, (0, 0, 255))
 m.leds.text(2, 12, "HI", (255, 255, 255))
 m.leds.show()                       # ...and show it (up to ~30 times a second)
 ```
+
+When the game is done with the panel, `m.leds.idle()` gives it back to the
+controller's own animations (`m.leds.ambient(colour)` tints them; EMBER also
+does this when your game quits). `m.identify()` flashes a controller's panel,
+handy for "which one is player 2?". `m.battery` is a percent, or `None` when
+the controller doesn't know (the prototype runs on USB power).
+
+**Calibrate.** Players hold the controller in different ways (on a lap,
+pointing at the screen...). Call `m.calibrate()` at a calm moment, e.g. at the
+end of a short "get ready" before each round, as Ember Roll does, so "level"
+is however they're holding it. Don't calibrate while they're moving it.
 
 `game.motion.controllers()` lists every connected controller (party games);
 `game.motion.get(2)` is player 2's. With none connected, `tilt` is `(0, 0)`
@@ -189,8 +201,12 @@ Store (`store/games/ember-roll`) is a complete example.
 **Other engines (Godot, Unity...):** connect to `127.0.0.1:47800` (TCP). Each
 line is one JSON message: `{"t": "m", "c": 1, "a": [x, y, z], "g": [x, y, z]}`
 for motion, `{"t": "gesture", "c": 1, "g": "shake"}`, and `connected` /
-`disconnected` messages. Send `{"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}`
-to draw (commands in `hardware/motion-controller/PROTOCOL.md`).
+`disconnected` messages, and `{"t": "battery", "c": 1, "battery": 80}`. Send
+`{"t": "leds", "c": 1, "cmds": ["02ff0000", "06"]}` to draw (commands in
+`hardware/motion-controller/PROTOCOL.md`) and `{"t": "identify", "c": 1}` to
+flash it. Tilt from acceleration: `atan2(x, z)` left/right and `atan2(y, z)`
+back/forward; average the last few samples so it doesn't jitter. Send at most
+about 30 panel frames a second (Bluetooth drops the rest).
 
 Design for movement: big, forgiving gestures; show the player what to do on
 the LED panel; and don't need precise rotation, since the prototype has no

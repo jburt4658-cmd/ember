@@ -31,6 +31,7 @@ from touch import TouchMixin  # noqa: E402
 from oobe import OobeMixin  # noqa: E402
 from home import HomeMixin  # noqa: E402
 from matrix import MatrixMixin  # noqa: E402
+from motionui import MotionUiMixin  # noqa: E402
 import factory  # noqa: E402
 
 try:
@@ -554,7 +555,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin, HomeMixin, MatrixMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin, HomeMixin, MatrixMixin, MotionUiMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
