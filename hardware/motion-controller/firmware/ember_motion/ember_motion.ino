@@ -19,10 +19,11 @@
 #include <BLEServer.h>
 #include <BLE2902.h>
 #include <Update.h>
+#include <Preferences.h>
 #include "mbedtls/sha256.h"
 #include "mbedtls/pk.h"
 
-#define FW_VERSION "0.8"
+#define FW_VERSION "0.9"
 #define PROTO 5
 #define MATRIX_W 32
 #define MATRIX_H 32
@@ -65,6 +66,7 @@ volatile bool justConnected = false;   // set by Bluetooth, handled in loop()
 bool consoleDrew = false;               // the console has drawn: stop our idle animation
 uint32_t connectedFlashUntil = 0;       // a green tick when a console connects
 uint32_t identifyUntil = 0;             // 0x0B: flash so the player can tell which controller this is
+uint32_t updatedUntil = 0;              // just started with new firmware: say so on the panel
 char shortId[5] = "0000";               // last 4 hex digits of the Bluetooth address
 char deviceName[24] = "EMBER Motion";
 
@@ -385,6 +387,18 @@ void drawConnected(uint32_t left) {
   }
 }
 
+// Just updated: "NEW" and the version, in green.
+void drawUpdated() {
+  matrix.fillScreen(0);
+  matrix.setTextWrap(false);
+  matrix.setTextSize(1);
+  matrix.setTextColor(colour(60, 230, 90));
+  matrix.setCursor(7, 6);
+  matrix.print("NEW");
+  matrix.setCursor(MATRIX_W / 2 - (int)strlen(FW_VERSION) * 3, 19);
+  matrix.print(FW_VERSION);
+}
+
 // Identify: flash white with the controller's code.
 void drawIdentify(uint32_t t) {
   bool on = (t / 250) % 2 == 0;
@@ -632,6 +646,17 @@ void setup() {
   ProtomatterStatus status = matrix.begin();
   Serial.printf("matrix: %d (0 = OK)\n", (int)status);
 
+  // New firmware (after an update, or flashed by USB)? Show it for 4 s.
+  Preferences prefs;
+  if (prefs.begin("ember", false)) {
+    String last = prefs.getString("fw", "");
+    if (last != FW_VERSION) {
+      if (last.length()) updatedUntil = millis() + 4000;
+      prefs.putString("fw", FW_VERSION);
+    }
+    prefs.end();
+  }
+
   haveAccel = lis.begin(0x19);
   Serial.printf("accelerometer: %s\n", haveAccel ? "LIS3DH found" : "NOT FOUND");
   if (haveAccel) {
@@ -763,11 +788,13 @@ void loop() {
   // screen until the console draws again); the connected tick shows only until
   // the console draws something.
   bool identifying = (int32_t)(identifyUntil - now) > 0;
+  bool updated = (int32_t)(updatedUntil - now) > 0;
   bool tick = !consoleDrew && (int32_t)(connectedFlashUntil - now) > 0;
-  bool feedback = identifying || tick;
+  bool feedback = identifying || updated || tick;
   if (feedback && now - lastIdle > 50) {
     lastIdle = now;
     if (identifying) { drawIdentify(now); identifyShown = true; }
+    else if (updated) { drawUpdated(); identifyShown = true; }   // (then our screen until the console draws)
     else drawConnected(connectedFlashUntil - now);
     matrix.show();
   } else if (!feedback && (!consoleDrew || identifyShown) && now - lastIdle > 50) {
