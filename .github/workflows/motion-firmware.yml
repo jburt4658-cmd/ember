@@ -13,6 +13,11 @@ name: Publish motion controller firmware
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Only a USB image of the firmware at this commit (blank: build and publish the current firmware)"
+        required: false
+        default: ""
   push:
     paths:
       - "hardware/motion-controller/firmware/**"
@@ -31,6 +36,14 @@ jobs:
       FQBN: esp32:esp32:adafruit_matrixportal_esp32s3:PartitionScheme=tinyuf2,CDCOnBoot=cdc
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Firmware from another commit (USB image only)
+        if: inputs.ref != ''
+        env:
+          REF: ${{ inputs.ref }}
+        run: git checkout "$REF" -- hardware/motion-controller/firmware
 
       - name: Install Arduino tools
         run: |
@@ -85,6 +98,17 @@ jobs:
           BIN=out/ember_motion.ino.bin
           VERSION=$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' hardware/motion-controller/firmware/ember_motion/ember_motion.ino)
           cp "$BIN" "out/ember-motion-$VERSION.bin"
+          # The whole flash for a USB flash at address 0 (bootloader, partition
+          # table, firmware), for a board whose upload was interrupted: write it
+          # with esptool or a web flasher, no Arduino IDE needed. (The trailing
+          # empty flash is trimmed.)
+          python3 - out/ember_motion.ino.merged.bin "out/ember-motion-$VERSION-usb.bin" <<'EOF'
+          import sys
+          data = open(sys.argv[1], "rb").read().rstrip(b"\xff")
+          data += b"\xff" * (-len(data) % 4096)
+          open(sys.argv[2], "wb").write(data)
+          print(f"USB image: {len(data)} bytes")
+          EOF
           openssl dgst -sha256 -sign keys/motion-firmware.key -out out/sig.der "$BIN"
           rm -f keys/motion-firmware.key
           python3 - "$BIN" "$VERSION" <<'EOF'
@@ -104,6 +128,11 @@ jobs:
           VERSION=$(python3 -c "import json; print(json.load(open('out/firmware.json'))['version'])")
           gh release view motion-firmware >/dev/null 2>&1 || gh release create motion-firmware --title "EMBER Motion Controller firmware" \
             --notes "Firmware for EMBER Motion Controllers. Consoles install it over Bluetooth (Settings > Motion controllers). To flash one by USB instead, use Arduino IDE (hardware/motion-controller/README.md)." --latest=false
+          gh release upload motion-firmware "out/ember-motion-$VERSION-usb.bin" --clobber
+          if [ -n "${{ inputs.ref }}" ]; then
+            echo "### USB image of EMBER Motion firmware $VERSION (consoles still get the current one)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # The firmware first, then the list that points at it.
           gh release upload motion-firmware "out/ember-motion-$VERSION.bin" --clobber
           gh release upload motion-firmware out/firmware.json --clobber
