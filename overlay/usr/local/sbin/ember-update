@@ -7,6 +7,7 @@
     ember-update mark-good   the running version booted fine: keep it
     ember-update ack         clear the "rolled back" notice
     ember-update boot-patch  at boot (ember-patch.service): put the file update in place
+    ember-update channel [stable|dev]   show or change the update channel
 
 The update server holds manifest.json, manifest.sig and the files the manifest
 lists. manifest.sig is an Ed25519 signature checked against
@@ -99,6 +100,31 @@ def is_newer(m, have):
     return build > have or (edition() == "base" and build >= have and m.get("edition", "full") == "full")
 
 
+def channel_file():
+    return os.path.join(MEDIUM, "state", "channel")
+
+
+def channel():
+    """"stable" (the latest release) or "dev" (test builds, the "dev" release)."""
+    try:
+        return "dev" if open(channel_file()).read().strip() == "dev" else "stable"
+    except OSError:
+        return "stable"
+
+
+def cmd_channel():
+    if len(sys.argv) > 2:
+        if sys.argv[2] not in ("stable", "dev"):
+            fail("channel is stable or dev")
+        if os.geteuid() != 0:
+            fail("must run as root")
+        remount_rw()
+        os.makedirs(os.path.dirname(channel_file()), exist_ok=True)
+        open(channel_file(), "w").write(sys.argv[2] + "\n")
+        os.sync()
+    out({"channel": channel()})
+
+
 def update_url():
     url = ""
     try:
@@ -110,6 +136,8 @@ def update_url():
         pass
     if url and not url.endswith("/"):
         url += "/"
+    if channel() == "dev":      # test builds: the release called "dev" instead of the latest
+        url = url.replace("/releases/latest/download/", "/releases/download/dev/")
     return url
 
 
@@ -183,7 +211,7 @@ def cmd_status():
     env = grubenv() if installed() else {}
     p = installed_patch()
     out({"installed": installed(), "slot": current_slot(), "version": v, "build": b, "edition": edition(),
-         "patch": p["patch"] if p else 0,
+         "patch": p["patch"] if p else 0, "channel": channel(),
          "rolledback": env.get("rolledback") == "1" or os.path.exists(patch_dir() + ".rolledback"),
          "pending": env.get("pending") == "1", "configured": bool(update_url())})
 
@@ -764,7 +792,8 @@ def cmd_ack():
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     {"status": cmd_status, "check": cmd_check, "apply": cmd_apply,
-     "mark-good": cmd_mark_good, "ack": cmd_ack, "boot-patch": cmd_boot_patch}.get(cmd, cmd_status)()
+     "mark-good": cmd_mark_good, "ack": cmd_ack, "boot-patch": cmd_boot_patch,
+     "channel": cmd_channel}.get(cmd, cmd_status)()
 
 
 if __name__ == "__main__":

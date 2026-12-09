@@ -22,6 +22,11 @@ on:
         description: "What's new (shown on the console's update screen)"
         required: true
         default: "Bug fixes and improvements."
+      channel:
+        description: "stable: the latest release. dev: a test build for consoles set to the dev channel (Settings > System update > X); stable consoles never see it"
+        type: choice
+        options: [stable, dev]
+        default: stable
       required:
         description: "Required update (consoles must install it before playing)"
         type: boolean
@@ -91,6 +96,14 @@ jobs:
           # may not create refs that differ in .github/workflows/.
           echo "" >> notes.md
           echo "Built from commit $GITHUB_SHA." >> notes.md
+          if [ "${{ inputs.channel }}" = "dev" ]; then
+            # The dev channel is one release called "dev", replaced by each dev build.
+            gh release delete dev --cleanup-tag -y || true
+            gh release create dev --target "$GITHUB_REF_NAME" --prerelease --latest=false \
+              --title "EMBER dev build $BUILD ($VERSION)" --notes-file notes.md \
+              out/update/manifest.json out/update/manifest.sig out/update/ember"$BUILD"-* out/ember-os.iso
+            exit 0
+          fi
           gh release create "v$VERSION-build$BUILD" \
             --target "$GITHUB_REF_NAME" \
             --title "EMBER $VERSION (build $BUILD)" \

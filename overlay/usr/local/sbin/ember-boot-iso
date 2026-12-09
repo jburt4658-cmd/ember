@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Boot the Ubuntu Server installer from this PC's own drive: no USB stick needed.
+
+    ember-boot-iso status    JSON: is there a ready installer, free space, memory
+    ember-boot-iso prepare   download Ubuntu Server's installer (to EMBER-DATA, in installers/),
+                             check it, and add it to the boot menu
+                             ("PROGRESS n msg" lines, then DONE or ERROR)
+    ember-boot-iso remove    take it off the boot menu and delete the download
+
+Nothing is erased by this: it only adds boot menu entries. After a restart the
+boot menu shows for a few seconds: pick "Ubuntu Server installer". Installing Ubuntu
+over this drive is then Ubuntu's own choice, and it replaces EMBER.
+
+Two entries: the first copies the installer into memory first ("toram"), which
+is what lets Ubuntu erase the drive the installer itself came from; it needs
+the installer's size plus about 2 GB of memory. The second doesn't (Ubuntu
+can then only use free space, not the drive holding the installer).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+
+MEDIUM = "/run/live/medium"
+ENTRIES = os.path.join(MEDIUM, "boot/grub/os-entries.cfg")
+GRUBENV = os.path.join(MEDIUM, "boot/grub/grubenv")
+DIR = "/home/ember/installers"
+ISO = "ubuntu.iso"
+BASE = "https://releases.ubuntu.com/24.04/"      # the current 24.04 LTS point release
+BEGIN, END = "# ember-installer begin", "# ember-installer end"
+UA = "EMBER-OS-installer"
+
+
+def say(*a):
+    print(" ".join(str(x) for x in a), flush=True)
+
+
+def fail(msg):
+    say("ERROR", msg)
+    sys.exit(1)
+
+
+def mem_bytes():
+    try:
+        return int(open("/proc/meminfo").read().split("MemTotal:")[1].split()[0]) * 1024
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def entry(toram):
+    name = "Ubuntu Server installer (copies itself to memory: can erase this drive)" if toram else \
+        "Ubuntu Server installer (free space only)"
+    return f'''menuentry "{name}" {{
+    insmod ext2
+    insmod loopback
+    insmod iso9660
+    search --no-floppy --label EMBER-DATA --set=isopart
+    loopback loop ($isopart)/installers/{ISO}
+    linux (loop)/casper/vmlinuz boot=casper iso-scan/filename=/installers/{ISO} {"toram " if toram else ""}quiet splash ---
+    initrd (loop)/casper/initrd
+}}
+'''
+
+
+def write_entries(blocks):
+    """Replace our part of os-entries.cfg (the rest, e.g. Windows, stays)."""
+    subprocess.run(["mount", "-o", "remount,rw", MEDIUM], check=True)
+    try:
+        old = open(ENTRIES).read()
+    except OSError:
+        old = ""
+    if BEGIN in old and END in old:
+        old = old[:old.index(BEGIN)] + old[old.index(END) + len(END) + 1:]
+    new = old + (f"{BEGIN}\n{''.join(blocks)}{END}\n" if blocks else "")
+    with open(ENTRIES + ".new", "w") as f:
+        f.write(new)
+    os.replace(ENTRIES + ".new", ENTRIES)
+    # Show the boot menu (it's hidden unless another OS shares the PC); hide it
+    # again once nothing is left to pick (Windows entries are in the same file).
+    if "menuentry" in new:
+        subprocess.run(["grub-editenv", GRUBENV, "set", "dualboot=1"], check=False)
+    else:
+        subprocess.run(["grub-editenv", GRUBENV, "unset", "dualboot"], check=False)
+    os.sync()
+
+
+def latest_iso():
+    """(file name, sha256, url) of the newest Ubuntu Server 24.04 installer."""
+    req = urllib.request.Request(BASE + "SHA256SUMS", headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        lines = r.read(200_000).decode().splitlines()
+    for ln in lines:
+        sha, _, name = ln.partition(" *")
+        if name.endswith("-live-server-amd64.iso") and len(sha) == 64:
+            return name, sha, BASE + name
+    raise RuntimeError("couldn't find the installer on releases.ubuntu.com")
+
+
+def cmd_status():
+    have = os.path.isfile(os.path.join(DIR, ISO))
+    data = subprocess.run(["blkid", "-L", "EMBER-DATA"], capture_output=True, text=True).stdout.strip()
+    free = 0
+    if data and os.path.isdir("/home/ember"):
+        st = os.statvfs("/home/ember")
+        free = st.f_bavail * st.f_frsize
+    say(json.dumps({"ready": have and os.path.exists(ENTRIES) and BEGIN in open(ENTRIES).read(),
+                    "data_partition": bool(data), "free": free, "memory": mem_bytes()}))
+
+
+def cmd_prepare():
+    if os.geteuid() != 0:
+        fail("must run as root")
+    if subprocess.run(["blkid", "-L", "EMBER-DATA"], capture_output=True).returncode != 0:
+        fail("this needs the EMBER-DATA partition (EMBER installed on the whole drive)")
+    if not os.path.ismount("/home/ember"):
+        fail("the EMBER-DATA partition isn't in use yet: restart and try again")
+    say("PROGRESS 1 Finding the installer")
+    try:
+        name, sha, url = latest_iso()
+    except Exception as e:
+        fail(f"couldn't reach releases.ubuntu.com ({str(e)[:100]}): is the console online?")
+    os.makedirs(DIR, exist_ok=True)
+    final, part = os.path.join(DIR, ISO), os.path.join(DIR, ISO + ".part")
+    if os.path.isfile(final) and hashlib.file_digest(open(final, "rb"), "sha256").hexdigest() == sha:
+        say("PROGRESS 90 Already downloaded")
+        size = os.path.getsize(final)
+    else:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            size = int(r.headers["Content-Length"])
+        st = os.statvfs(DIR)
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if st.f_bavail * st.f_frsize < size - have + 200_000_000:
+            fail(f"not enough free space ({size // 1e9:.1f} GB needed)")
+        last = -1
+        for attempt in range(40):               # resumes after dropped connections
+            have = os.path.getsize(part) if os.path.exists(part) else 0
+            if have >= size:
+                break
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes={have}-"})
+                with urllib.request.urlopen(req, timeout=30) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
+                    if have and r.status != 206:
+                        have = 0
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        have += len(chunk)
+                        pct = int(1 + 88 * have / size)
+                        if pct != last:
+                            last = pct
+                            say(f"PROGRESS {pct} Downloading Ubuntu Server ({have // 1048576} of {size // 1048576} MB)")
+            except Exception as e:
+                say(f"PROGRESS {max(last, 1)} Connection problem, trying again ({str(e)[:50]})")
+        if not os.path.exists(part) or os.path.getsize(part) != size:
+            fail("the download didn't finish: run it again to carry on")
+        say("PROGRESS 90 Checking the download")
+        if hashlib.file_digest(open(part, "rb"), "sha256").hexdigest() != sha:
+            os.remove(part)
+            fail("the download was damaged: run it again")
+        os.replace(part, final)
+    say("PROGRESS 96 Adding it to the boot menu")
+    blocks = []
+    if mem_bytes() >= size + 2 * 1024 ** 3:
+        blocks.append(entry(True))
+    blocks.append(entry(False))
+    write_entries(blocks)
+    say(f"PROGRESS 100 Ready ({'both entries' if len(blocks) == 2 else 'without the memory option: not enough memory'})")
+    say("DONE")
+
+
+def cmd_remove():
+    if os.geteuid() != 0:
+        fail("must run as root")
+    write_entries([])
+    for f in (ISO, ISO + ".part"):
+        try:
+            os.remove(os.path.join(DIR, f))
+        except OSError:
+            pass
+    say("REMOVED")
+
+
+if __name__ == "__main__":
+    {"status": cmd_status, "prepare": cmd_prepare, "remove": cmd_remove}.get(
+        sys.argv[1] if len(sys.argv) > 1 else "", lambda: say(__doc__))()

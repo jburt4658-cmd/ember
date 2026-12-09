@@ -185,6 +185,7 @@ class SystemMixin:
 
     def _after_status(self, rc, lines):
         st = last_json(lines)
+        self.update_channel = st.get("channel", "stable")
         pending = os.path.join(os.path.expanduser("~"), ".local/share/ember/firstrun-pending")
         if st.get("edition") != "base" and os.path.exists(pending):
             os.remove(pending)
@@ -828,11 +829,26 @@ class SystemMixin:
         real.quit()
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
+    def toggle_channel(self):
+        m = self.modal
+        want = "stable" if (m.get("info") or {}).get("channel") == "dev" or getattr(self, "update_channel", "") == "dev" \
+            else "dev"
+
+        def done(rc, lines):
+            self.update_channel = last_json(lines).get("channel", want)
+            self.show_toast(f"Updates: {'dev (test builds)' if self.update_channel == 'dev' else 'stable'}")
+            if self.modal is m:
+                self.open_update()          # check again on the new channel
+        self.run_task(sudo("/usr/local/sbin/ember-update", "channel", want), on_done=done)
+
     def update_action(self, a):
         m = self.modal
         st = m["state"]
         if st in ("downloading", "applied"):
             return  # can't cancel mid-download (the new slot would be half-written)
+        if a == X and st in ("available", "current", "error"):
+            self.toggle_channel()        # dev channel: test builds (a developer's setting)
+            return
         if st == "available":
             if a == A:
                 self.apply_update()
@@ -855,6 +871,10 @@ class SystemMixin:
         r = self.modal_frame(s, 760, 420, m["title"])
         info = m.get("info") or {}
         st = m["state"]
+        if st in ("available", "current", "error"):
+            dev = getattr(self, "update_channel", "stable") == "dev"
+            self.text(s, "X  Update channel: " + ("dev (test builds)" if dev else "stable"),
+                      (r.left + 36, r.bottom - 26), 14, EMBER_HOT if dev else TEXT_FAINT, "SemiBold")
         cur = f"EMBER {info.get('version', '')}" if info.get("version") else "EMBER"
         x, y = r.left + 36, r.top + 86
 

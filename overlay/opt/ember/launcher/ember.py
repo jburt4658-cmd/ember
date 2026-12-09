@@ -32,6 +32,7 @@ from oobe import OobeMixin  # noqa: E402
 from home import HomeMixin  # noqa: E402
 from matrix import MatrixMixin  # noqa: E402
 from motionui import MotionUiMixin  # noqa: E402
+from ubuntu import UbuntuMixin  # noqa: E402
 import factory  # noqa: E402
 
 try:
@@ -555,7 +556,7 @@ def nav_pick(items, cur, direction):
 
 
 # ------------------------------------------------------------------ app ----
-class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin, HomeMixin, MatrixMixin, MotionUiMixin):
+class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMixin, HomeMixin, MatrixMixin, MotionUiMixin, UbuntuMixin):
     TABS = ["Home", "Library", "Store", "Settings"]
 
     def __init__(self):
@@ -948,6 +949,7 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             ("info", "System info", "Drives and version"),
             ("devmode", "Developer mode", "Device Portal for your PC"),
             ("timezone", "Time zone", self.zone_label(self.current_zone())),
+            ("ubuntu", "Install Ubuntu", "Server, no USB drive needed"),
             ("reboot", "Restart", "Restart the console"),
             ("poweroff", "Power off", "Shut down the console"),
         ]
@@ -1046,6 +1048,8 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
                 self.open_timezone()
             elif key == "motion":
                 self.open_motion()
+            elif key == "ubuntu":
+                self.open_ubuntu()
             elif key == "update":
                 self.open_update()
             elif key in ("reboot", "poweroff"):
@@ -1755,6 +1759,11 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
     def draw_setting_glyph(self, s, key, pos):
         x, y = pos
         col = EMBER
+        if key == "ubuntu":        # a circle of three dots: the "install an OS" mark
+            pygame.draw.circle(s, col, (x + 18, y + 18), 17, 3)
+            for dx, dy in ((18, 7), (9, 24), (27, 24)):
+                pygame.draw.circle(s, TEXT_DIM, (x + dx, y + dy), 4)
+            return
         if key == "ra":
             for i, h in enumerate((10, 22, 14)):
                 pygame.draw.line(s, TEXT_DIM, (x + 4 + i * 14, y), (x + 4 + i * 14, y + 36), 3)
