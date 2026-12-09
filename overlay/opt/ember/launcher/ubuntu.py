@@ -13,6 +13,8 @@ def _sudo(*cmd):
 
 class UbuntuMixin:
     def open_ubuntu(self):
+        if self.is_handheld():          # (the tile is hidden there; this is for a stray call)
+            return
         self.modal = {"title": "Install Ubuntu Server", "wide": True, "sel": 0,
                       "lines": ["Downloads the Ubuntu Server installer (about 3 GB) onto this",
                                 "console and adds it to the boot menu. Nothing is erased yet.",

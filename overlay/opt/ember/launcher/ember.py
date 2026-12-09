@@ -25,7 +25,7 @@ from pygame._sdl2.video import Renderer, Texture, Window  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from system import SystemMixin  # noqa: E402
 from store import StoreMixin  # noqa: E402
-from firstrun import FirstRunMixin  # noqa: E402
+from firstrun import FirstRunMixin, builtin_controller_present  # noqa: E402
 from guide import GuideMixin  # noqa: E402
 from touch import TouchMixin  # noqa: E402
 from oobe import OobeMixin  # noqa: E402
@@ -936,6 +936,13 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
         finally:
             self.lib_filter = saved
 
+    def is_handheld(self):
+        """Is this the EMBER handheld (its built-in controls are connected)?
+        Once seen, always: a loose controller connection doesn't change it."""
+        if not getattr(self, "_is_handheld", False):
+            self._is_handheld = builtin_controller_present()
+        return self._is_handheld
+
     def build_settings(self):
         upd_sub = "New version available!" if self.update_available else "Get the latest EMBER"
         entries = [
@@ -949,10 +956,14 @@ class App(SystemMixin, StoreMixin, FirstRunMixin, GuideMixin, TouchMixin, OobeMi
             ("info", "System info", "Drives and version"),
             ("devmode", "Developer mode", "Device Portal for your PC"),
             ("timezone", "Time zone", self.zone_label(self.current_zone())),
-            ("ubuntu", "Install Ubuntu", "Server, no USB drive needed"),
             ("reboot", "Restart", "Restart the console"),
             ("poweroff", "Power off", "Shut down the console"),
         ]
+        # Not on the EMBER handheld itself (its built-in controls are there): this
+        # is for putting another OS on a PC that's running EMBER.
+        if not self.is_handheld():
+            entries.insert(entries.index(next(e for e in entries if e[0] == "reboot")),
+                           ("ubuntu", "Install Ubuntu", "Server, no USB drive needed"))
         items = []
         for i, (key, title, sub) in enumerate(entries):
             r, c = divmod(i, 4)
